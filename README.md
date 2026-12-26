@@ -22,12 +22,34 @@ Local, cross-platform Discord Rich Presence daemon for Windows and Linux. It agg
 
 ## Architecture
 
-```text
-Browser Extension (WXT MV3) ──WS──┐
-Editors & AI Agent Hooks    ──HTTP┼─► Event Hub ─► Aggregator & Privacy ─► Discord IPC Pool
-OS Watchers (SMTC / MPRIS /       │                      ▲                  (single / multi)
-  mpv / Games / Focus)      ──────┘           Metadata Cache (SQLite)
-Dashboard (Svelte 5)        ◄──── HTTP/WS (127.0.0.1:47621) + System Tray ────►
+```mermaid
+flowchart LR
+    subgraph Sources["Sources"]
+        EXT["Browser Extension (WXT MV3)"]
+        HOOKS["Editors & AI Agent Hooks"]
+        OS["OS Watchers (SMTC / MPRIS / mpv / Games / Focus)"]
+    end
+
+    subgraph Daemon["AIO-RPC Daemon (127.0.0.1:47621)"]
+        HUB["Event Hub"]
+        AGG["Aggregator & Privacy"]
+        META[("Metadata Cache (SQLite)")]
+        IPC["Discord IPC Pool (Single / Multi)"]
+        UI["Svelte 5 Dashboard & Tray"]
+    end
+
+    DISCORD["Discord / Vesktop / arRPC"]
+
+    EXT -- "WS" --> HUB
+    HOOKS -- "HTTP" --> HUB
+    OS --> HUB
+    HUB --> AGG
+    AGG -- "opt-in lookup" --> META
+    META -- "cover & links" --> AGG
+    AGG --> IPC
+    IPC --> DISCORD
+    AGG -- "preview & status" --> UI
+    UI -- "config & pause" --> AGG
 ```
 
 | Path | Role |
