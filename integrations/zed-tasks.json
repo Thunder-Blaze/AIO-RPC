@@ -1,0 +1,12 @@
+[
+  {
+    "label": "AIO-RPC · Share workspace",
+    "command": "node",
+    "args": [
+      "/ABSOLUTE/PATH/integrations/hook.mjs",
+      "zed"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "reveal": "never"
+  }
+]

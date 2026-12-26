@@ -1,0 +1,10 @@
+/target/
+/config.toml
+*.sqlite*
+node_modules/
+.wxt/
+.output/
+dist/
+!ui/dist/
+!ui/dist/*
+.env

@@ -1,0 +1,51 @@
+# Copy to config.toml. Omitting client_id keeps the daemon in local preview mode.
+# client_id = "123456789012345678"
+mode = "single"
+priority = ["game", "video", "anime", "ai_agent", "editor", "music", "browser"]
+paused = false
+allowed_providers = []
+ignored_providers = []
+
+[client_ids]
+# music = "234567890123456789"
+# editor = "345678901234567890"
+
+[privacy]
+ignored_repos = []
+private_repos = []
+ignored_domains = []
+ignored_apps = []
+hide_private_repos = true
+hide_filenames = true
+hide_chat_titles = true
+
+[providers.youtube]
+enabled = true
+status_display_type = 2
+pause_timeout_secs = 0
+idle_timeout_secs = 90
+# client_id = "456789012345678901"
+# name = "YouTube"
+# activity_type = "watching"
+
+[sources]
+media = true
+mpv = true
+desktop = true
+games = true
+metadata = false
+# mpv_socket = '/tmp/mpvsocket'
+# mpv_socket = '\\.\pipe\mpvsocket'
+
+[domains]
+# "music.example.org" = "music"
+
+# [providers.mpv]
+# title_cleaner = '^Preview - '
+# pause_timeout_secs = 30
+
+# [games."example.exe"]
+# name = "Example Game"
+# steam_id = 123456
+# defer_to_discord = false
+# artwork_url = "https://example.org/art.jpg"

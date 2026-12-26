@@ -1,0 +1,1 @@
+{"name":"aio-extension","private":true,"type":"module","scripts":{"build":"wxt build && wxt build -b firefox --mv3","check":"wxt prepare && tsc --noEmit"},"devDependencies":{"wxt":"^0.20.0"}}
