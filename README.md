@@ -16,7 +16,7 @@ Local, cross-platform Discord Rich Presence daemon for Windows and Linux. It agg
 - **Modern Discord IPC** — custom framing supporting `Playing`, `Listening`, `Watching`, and `Competing` activity types, `status_display_type`, live `start`/`end` progress bars, HTTPS external artwork, clickable details/artwork links, and up to two buttons.
 - **Native OS watchers** — Windows SMTC and Linux MPRIS2, `mpv` JSON IPC, Steam/Proton/Wine game matching, and foreground window/process + Git root detection.
 - **Cross-browser MV3 extension** — built with WXT for Chromium and Firefox/Gecko (including Zen). Includes adapters for YouTube, YouTube Music, Spotify Web, SoundCloud, Twitch, Netflix, Crunchyroll, Prime Video, Apple Music, Bandcamp, ChatGPT, Claude, Gemini, Perplexity, and a global video/anime detector supporting embedded iframes and open Shadow DOM players.
-- **Opt-in metadata enrichment** — resolves games, anime, TV series, movies, and music cover art and canonical DB/store links via Steam Store, optional RAWG/SteamGridDB, AniList, TVmaze, Cinemeta/IMDb, optional TMDB/OMDb, iTunes Search, Deezer, and MusicBrainz/Cover Art Archive, cached locally in SQLite.
+- **Opt-in metadata enrichment** — resolves games, anime, TV series, movies, and music cover art and canonical DB/store links with multi-API fallback chains, cached locally in SQLite.
 - **Privacy by default** — hides filenames and AI chat titles out of the box, supports repo/app/domain allowlists and denylists, and suppresses third-party metadata lookups until enabled. Only YouTube links directly to the page you are watching; all other categories link strictly to canonical database or store sites.
 - **Embedded control panel & tray** — Svelte 5 dashboard served at `http://127.0.0.1:47621` with live card preview, drag-and-drop priority order, pause toggle, extension/Discord status, and event log. Left-click the tray icon to open the dashboard; right-click for **Open Dashboard** and **Quit AIO-RPC**.
 
@@ -57,7 +57,7 @@ flowchart LR
 | `crates/core` | Activity models, JSON Schema generation, TOML hot-reload config, privacy filters, priority engine, card rendering |
 | `crates/discord-ipc` | Binary IPC framing, socket/named-pipe discovery (Discord, Vesktop/arRPC, Flatpak, Snap), reconnect pool |
 | `crates/providers` | Windows SMTC, Linux MPRIS2, `mpv` IPC, foreground window, process, Git, and game watchers |
-| `crates/metadata` | Media filename parser, catalog resolvers (Steam, RAWG, SteamGridDB, AniList, TVmaze, Cinemeta, TMDB, OMDb, iTunes, Deezer, MusicBrainz), SQLite cache |
+| `crates/metadata` | Media filename parser, multi-API catalog resolvers (Steam, CheapShark, GOG, RAWG, IGDB, SteamGridDB, AniList, Kitsu, Jikan/MAL, TVmaze, Cinemeta, Apple TV, TMDB, OMDb, iTunes, Deezer, MusicBrainz, Discogs), SQLite cache |
 | `crates/daemon` | Tokio daemon, Axum HTTP/WS API, embedded UI assets, Windows & Linux tray menus |
 | `extension` | WXT Manifest V3 extension targeting Chromium and Firefox/Gecko |
 | `ui` | Svelte 5 + Vite control dashboard (pre-built into `ui/dist` for Cargo-only builds) |
@@ -152,13 +152,13 @@ To pin WebSocket writes to one extension install, set `AIO_RPC_EXTENSION_ORIGIN`
 - **`mpv`**: launch with `--input-ipc-server=/tmp/mpvsocket` (Linux) or `--input-ipc-server=\\.\pipe\mpvsocket` (Windows), or set `sources.mpv_socket` in `config.toml`.
 - **Online metadata**: disabled by default. Enable **Online metadata** in the dashboard (**Sources**) or set `metadata = true` under `[sources]`. When enabled, titles/artists/seasons/years are cached in `aio-rpc/metadata.sqlite` under the OS cache directory (7 days for hits, 15 minutes for misses).
 
-| Media / Source | Catalog & Behavior |
+| Media / Source | Catalog Fallback Chain |
 | --- | --- |
-| Games | [Steam Store](https://store.steampowered.com/) link (`View on Steam`) and header art for detected Steam games, plus keyless Steam Store search for non-Steam games. Optional `RAWG_API_KEY` ([RAWG](https://rawg.io/apidocs)) and `STEAMGRIDDB_API_KEY` ([SteamGridDB](https://www.steamgriddb.com/api/v2)) provide fallback links and grid art. |
-| Anime | [AniList](https://anilist.gitbook.io/anilist-apiv2-docs/docs/reference/object/media) cover art, canonical title, episode count (`Episode 4 of 28`), and **View on AniList** button |
-| TV series | [TVmaze](https://www.tvmaze.com/api); Japanese animation returned by TVmaze automatically upgrades to AniList. Optional `TMDB_API_KEY` prefers [TMDB](https://developer.themoviedb.org/reference/search-tv); optional `OMDB_API_KEY` falls back to IMDb. |
-| Movies | [Cinemeta](https://github.com/Stremio/stremio-addon-sdk/blob/master/docs/advanced.md) poster and IMDb link; optional `TMDB_API_KEY` prefers [TMDB](https://developer.themoviedb.org/reference/search-tv), and optional `OMDB_API_KEY` falls back to IMDb. |
-| Music | [iTunes Search API](https://performance-partners.apple.com/search-api) artwork and Apple Music link, falling back to [Deezer](https://developers.deezer.com/api) and MusicBrainz + [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API) with multi-artist and alias matching. |
+| Games | Detected Steam games get Steam CDN art + **View on Steam** immediately. Otherwise: **Steam Store Search** → **CheapShark** (upgrades to Steam if `steamAppID` exists) → **GOG Catalog** → optional `RAWG_API_KEY` ([RAWG](https://rawg.io/apidocs)) → optional `IGDB_CLIENT_ID` + `IGDB_ACCESS_TOKEN` ([IGDB](https://api-docs.igdb.com/)) → optional `STEAMGRIDDB_API_KEY` ([SteamGridDB](https://www.steamgriddb.com/api/v2)). |
+| Anime | **AniList** → **Kitsu** → **Jikan (MyAnimeList)** — cover art, canonical title, episode count (`Episode 4 of 28`), and catalog button. |
+| TV series | Optional `TMDB_API_KEY` ([TMDB](https://developer.themoviedb.org/reference/search-tv)) → **TVmaze** (upgrades Japanese animation to AniList/Kitsu/MAL) → **Cinemeta Series** (IMDb) → optional `OMDB_API_KEY` (IMDb). |
+| Movies | Optional `TMDB_API_KEY` ([TMDB](https://developer.themoviedb.org/reference/search-tv)) → **Cinemeta** (IMDb) → **iTunes Movies** (Apple TV) → optional `OMDB_API_KEY` (IMDb). |
+| Music | **iTunes Search** (automatically retries `JP`/`CN`/`KR` storefronts for CJK titles) → **Deezer** → **MusicBrainz + Cover Art Archive** (aliases, multi-artist matching, prefers `Official` releases) → optional `DISCOGS_TOKEN` ([Discogs](https://www.discogs.com/developers)). |
 
 Browser SMTC sessions without an artist/album default to **Watching** rather than **Listening**, and episode titles detected via SMTC/MPRIS can also enrich via TVmaze/AniList even when the browser extension is disconnected. Map extra sites under `[domains]` (e.g. `"anime.example.org" = "anime"`). Only YouTube attaches a direct playback button (`Watch on YouTube`); all other categories link to canonical database or store pages rather than the exact streaming site.
 

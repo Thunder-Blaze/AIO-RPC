@@ -144,17 +144,179 @@ fn anime_info(data: &Value, title: &str, season: Option<u32>) -> Option<Info> {
     })
 }
 
-async fn anime(c: &Client, title: &str, season: Option<u32>) -> Result<Option<Info>> {
+fn has_cjk(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(c,
+            '\u{3040}'..='\u{30ff}' | // Hiragana & Katakana
+            '\u{4e00}'..='\u{9fff}' | // CJK Unified Ideographs
+            '\u{3400}'..='\u{4dbf}' | // CJK Extension A
+            '\u{ac00}'..='\u{d7af}'   // Hangul
+        )
+    })
+}
+fn alias_rank(aliases: impl IntoIterator<Item = String>, title: &str, season: Option<u32>) -> u8 {
+    let target = key(title);
+    if target.is_empty() {
+        return 0;
+    }
+    let mut score = 0;
+    for alias in aliases {
+        let normalized = key(&alias);
+        let rank = if let Some(n) = season.filter(|&n| n > 1) {
+            let Some(suffix) = normalized.strip_prefix(&target) else {
+                continue;
+            };
+            if ![
+                "season#",
+                "#ndseason",
+                "#rdseason",
+                "#thseason",
+                "#stseason",
+                "s#",
+                "#",
+            ]
+            .iter()
+            .any(|pattern| suffix == pattern.replace('#', &n.to_string()))
+            {
+                continue;
+            }
+            3
+        } else if normalized == target {
+            3
+        } else if target.len() >= 4
+            && alias.split_once(':').is_some_and(|(s, _)| key(s) == target)
+        {
+            1
+        } else {
+            continue;
+        };
+        score = score.max(rank);
+    }
+    score
+}
+
+fn kitsu_info(data: &Value, title: &str, season: Option<u32>) -> Option<Info> {
+    let mut best = None;
+    let mut score = 0;
+    for m in data["data"].as_array()? {
+        let attr = &m["attributes"];
+        let mut aliases = Vec::new();
+        if let Some(obj) = attr["titles"].as_object() {
+            aliases.extend(obj.values().filter_map(|v| v.as_str().map(str::to_owned)));
+        }
+        aliases.extend(attr["canonicalTitle"].as_str().map(str::to_owned));
+        aliases.extend(
+            attr["abbreviatedTitles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned)),
+        );
+        let rank = alias_rank(aliases, title, season);
+        if rank > score {
+            best = Some(attr);
+            score = rank;
+        }
+    }
+    let attr = best?;
+    let slug = attr["slug"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))?;
+    Some(Info {
+        title: string(&attr["titles"]["en"])
+            .or_else(|| string(&attr["titles"]["en_jp"]))
+            .or_else(|| string(&attr["canonicalTitle"])),
+        image: https_value(&attr["posterImage"]["large"])
+            .or_else(|| https_value(&attr["posterImage"]["original"])),
+        link: https_str(&format!("https://kitsu.io/anime/{slug}")),
+        service: Some("Kitsu".into()),
+        episodes: attr["episodeCount"].as_u64(),
+        ..Default::default()
+    })
+}
+
+async fn kitsu(c: &Client, title: &str, season: Option<u32>) -> Result<Option<Info>> {
     let search = match season {
         Some(n) if n > 1 => format!("{title} Season {n}"),
         _ => title.to_owned(),
     };
     let data = response(
+        c.get("https://kitsu.io/api/edge/anime")
+            .query(&[("filter[text]", search.as_str()), ("page[limit]", "5")]),
+    )
+    .await?;
+    Ok(kitsu_info(&data, title, season))
+}
+
+fn jikan_info(data: &Value, title: &str, season: Option<u32>) -> Option<Info> {
+    let mut best = None;
+    let mut score = 0;
+    for m in data["data"].as_array()? {
+        let mut aliases = Vec::new();
+        for f in ["title", "title_english", "title_japanese"] {
+            aliases.extend(m[f].as_str().map(str::to_owned));
+        }
+        for arr in ["titles", "title_synonyms"] {
+            if let Some(items) = m[arr].as_array() {
+                for item in items {
+                    aliases.extend(
+                        item.as_str()
+                            .or_else(|| item["title"].as_str())
+                            .map(str::to_owned),
+                    );
+                }
+            }
+        }
+        let rank = alias_rank(aliases, title, season);
+        if rank > score {
+            best = Some(m);
+            score = rank;
+        }
+    }
+    let m = best?;
+    let link = https_value(&m["url"]).filter(|u| u.starts_with("https://myanimelist.net/"))?;
+    Some(Info {
+        title: string(&m["title_english"]).or_else(|| string(&m["title"])),
+        image: https_value(&m["images"]["jpg"]["large_image_url"])
+            .or_else(|| https_value(&m["images"]["jpg"]["image_url"])),
+        link: Some(link),
+        service: Some("MyAnimeList".into()),
+        episodes: m["episodes"].as_u64(),
+        ..Default::default()
+    })
+}
+
+async fn jikan(c: &Client, title: &str, season: Option<u32>) -> Result<Option<Info>> {
+    let search = match season {
+        Some(n) if n > 1 => format!("{title} Season {n}"),
+        _ => title.to_owned(),
+    };
+    let data = response(
+        c.get("https://api.jikan.moe/v4/anime")
+            .query(&[("q", search.as_str()), ("limit", "5")]),
+    )
+    .await?;
+    Ok(jikan_info(&data, title, season))
+}
+
+async fn anime(c: &Client, title: &str, season: Option<u32>) -> Result<Option<Info>> {
+    let search = match season {
+        Some(n) if n > 1 => format!("{title} Season {n}"),
+        _ => title.to_owned(),
+    };
+    if let Ok(data) = response(
         c.post("https://graphql.anilist.co")
             .json(&json!({"query":ANIME_SEARCH,"variables":{"title":search}})),
     )
-    .await?;
-    Ok(anime_info(&data, title, season))
+    .await
+        && let Some(info) = anime_info(&data, title, season)
+    {
+        return Ok(Some(info));
+    }
+    if let Ok(Some(info)) = kitsu(c, title, season).await {
+        return Ok(Some(info));
+    }
+    Ok(jikan(c, title, season).await.ok().flatten())
 }
 
 fn movie_info(data: &Value, title: &str, date: Option<u32>) -> Option<Info> {
@@ -216,13 +378,48 @@ async fn omdb(
     Ok(omdb_info(&data, title))
 }
 
-async fn movie(c: &Client, title: &str, date: Option<u32>) -> Result<Info> {
-    let mut url = reqwest::Url::parse("https://v3-cinemeta.strem.io/catalog/movie/top")?;
+async fn cinemeta(c: &Client, kind: &str, title: &str, date: Option<u32>) -> Result<Info> {
+    let mut url = reqwest::Url::parse(&format!("https://v3-cinemeta.strem.io/catalog/{kind}/top"))?;
     url.path_segments_mut()
         .map_err(|_| anyhow::anyhow!("invalid catalog base"))?
         .push(&format!("search={title}.json"));
     let data = response(c.get(url)).await?;
     Ok(movie_info(&data, title, date).unwrap_or_default())
+}
+
+async fn movie(c: &Client, title: &str, date: Option<u32>) -> Result<Info> {
+    cinemeta(c, "movie", title, date).await
+}
+
+fn itunes_movie_info(data: &Value, title: &str, date: Option<u32>) -> Option<Info> {
+    let m = data["results"].as_array()?.iter().find(|m| {
+        matches(title, &m["trackName"]) && date.is_none_or(|y| year(&m["releaseDate"]) == Some(y))
+    })?;
+    let image = string(&m["artworkUrl100"])
+        .map(|url| url.replace("100x100bb", "600x600bb"))
+        .and_then(|url| https_str(&url));
+    let link = https_value(&m["trackViewUrl"]);
+    if image.is_none() && link.is_none() {
+        return None;
+    }
+    Some(Info {
+        image,
+        title: string(&m["trackName"]),
+        link,
+        service: Some("Apple TV".into()),
+        year: year(&m["releaseDate"]),
+        ..Default::default()
+    })
+}
+
+async fn itunes_movie(c: &Client, title: &str, date: Option<u32>) -> Result<Option<Info>> {
+    let data = response(c.get("https://itunes.apple.com/search").query(&[
+        ("term", title),
+        ("entity", "movie"),
+        ("limit", "10"),
+    ]))
+    .await?;
+    Ok(itunes_movie_info(&data, title, date))
 }
 
 fn apple_info(data: &Value, title: &str, artist: &str) -> Option<Info> {
@@ -324,10 +521,63 @@ fn musicbrainz_info(data: &Value, title: &str, artist: &str) -> Option<Info> {
     None
 }
 
+fn discogs_info(data: &Value, title: &str, artist: &str) -> Option<Info> {
+    data["results"].as_array()?.iter().find_map(|m| {
+        let full = m["title"].as_str()?;
+        let (cand_artist, cand_title) = full
+            .split_once(" - ")
+            .map(|(a, t)| (a.trim(), t.trim()))
+            .unwrap_or(("", full));
+        if key(cand_title) != key(title)
+            || (!artist.is_empty() && !cand_artist.is_empty() && !artist_matches(artist, cand_artist))
+        {
+            return None;
+        }
+        let image = https_value(&m["cover_image"])
+            .filter(|u| !u.ends_with("spacer.gif"));
+        let resource = m["resource_url"].as_str().unwrap_or_default();
+        let link = m["uri"]
+            .as_str()
+            .and_then(|uri| {
+                let path = if uri.starts_with('/') {
+                    uri.to_owned()
+                } else {
+                    format!("/{uri}")
+                };
+                https_str(&format!("https://www.discogs.com{path}"))
+            })
+            .or_else(|| {
+                resource
+                    .rsplit('/')
+                    .next()
+                    .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|id| https_str(&format!("https://www.discogs.com/release/{id}")))
+            })?;
+        Some(Info {
+            image,
+            link: Some(link),
+            service: Some("Discogs".into()),
+            ..Default::default()
+        })
+    })
+}
+
+async fn discogs(c: &Client, token: &str, title: &str, artist: &str) -> Result<Option<Info>> {
+    let term = format!("{artist} {title}");
+    let data = response(
+        c.get("https://api.discogs.com/database/search")
+            .header("Authorization", format!("Discogs token={token}"))
+            .query(&[("q", term.trim()), ("type", "release"), ("per_page", "5")]),
+    )
+    .await?;
+    Ok(discogs_info(&data, title, artist))
+}
+
 async fn music(c: &Client, title: &str, artist: &str) -> Result<Info> {
     let term = format!("{artist} {title}");
+    let query = term.trim();
     if let Ok(data) = response(c.get("https://itunes.apple.com/search").query(&[
-        ("term", term.trim()),
+        ("term", query),
         ("entity", "song"),
         ("limit", "10"),
     ]))
@@ -336,16 +586,40 @@ async fn music(c: &Client, title: &str, artist: &str) -> Result<Info> {
     {
         return Ok(info);
     }
+    if has_cjk(query) {
+        for country in ["JP", "CN", "KR"] {
+            if let Ok(data) = response(c.get("https://itunes.apple.com/search").query(&[
+                ("term", query),
+                ("entity", "song"),
+                ("country", country),
+                ("limit", "10"),
+            ]))
+            .await
+                && let Some(info) = apple_info(&data, title, artist)
+            {
+                return Ok(info);
+            }
+        }
+    }
     if let Ok(Some(info)) = deezer(c, title, artist).await {
         return Ok(info);
     }
-    let data = response(c.get("https://musicbrainz.org/ws/2/recording/").query(&[
-        ("query", term.trim()),
+    if let Ok(data) = response(c.get("https://musicbrainz.org/ws/2/recording/").query(&[
+        ("query", query),
         ("fmt", "json"),
         ("limit", "5"),
     ]))
-    .await?;
-    Ok(musicbrainz_info(&data, title, artist).unwrap_or_default())
+    .await
+        && let Some(info) = musicbrainz_info(&data, title, artist)
+    {
+        return Ok(info);
+    }
+    if let Some(token) = env_key("DISCOGS_TOKEN")
+        && let Ok(Some(info)) = discogs(c, &token, title, artist).await
+    {
+        return Ok(info);
+    }
+    Ok(Info::default())
 }
 
 fn steam_info_for_id(id: u64, title: Option<String>) -> Info {
@@ -466,6 +740,110 @@ async fn steamgriddb_search(c: &Client, api_key: &str, title: &str) -> Result<Op
     }))
 }
 
+fn cheapshark_info(data: &Value, title: &str) -> Option<Info> {
+    data.as_array()?.iter().find_map(|m| {
+        if !matches(title, &m["external"]) {
+            return None;
+        }
+        if let Some(steam_id) = m["steamAppID"]
+            .as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .filter(|&id| id > 0)
+        {
+            return Some(steam_info_for_id(steam_id, string(&m["external"])));
+        }
+        let image = https_value(&m["thumb"])?;
+        Some(Info {
+            image: Some(image),
+            title: string(&m["external"]),
+            ..Default::default()
+        })
+    })
+}
+
+async fn cheapshark(c: &Client, title: &str) -> Result<Option<Info>> {
+    let data = response(
+        c.get("https://www.cheapshark.com/api/1.0/games")
+            .query(&[("title", title), ("limit", "5")]),
+    )
+    .await?;
+    Ok(cheapshark_info(&data, title))
+}
+
+fn gog_info(data: &Value, title: &str) -> Option<Info> {
+    data["products"].as_array()?.iter().find_map(|m| {
+        if m["productType"].as_str().is_some_and(|t| t != "game") || !matches(title, &m["title"]) {
+            return None;
+        }
+        let link = https_value(&m["storeLink"]).filter(|u| u.starts_with("https://www.gog.com/"))?;
+        let image = https_value(&m["coverHorizontal"])
+            .or_else(|| https_value(&m["coverVertical"]));
+        Some(Info {
+            image,
+            title: string(&m["title"]),
+            link: Some(link),
+            service: Some("GOG".into()),
+            ..Default::default()
+        })
+    })
+}
+
+async fn gog(c: &Client, title: &str) -> Result<Option<Info>> {
+    let like = format!("like:{title}");
+    let data = response(
+        c.get("https://catalog.gog.com/v1/catalog").query(&[
+            ("query", like.as_str()),
+            ("productType", "in:game"),
+            ("limit", "5"),
+        ]),
+    )
+    .await?;
+    Ok(gog_info(&data, title))
+}
+
+fn igdb_info(data: &Value, title: &str) -> Option<Info> {
+    data.as_array()?.iter().find_map(|m| {
+        if !matches(title, &m["name"]) {
+            return None;
+        }
+        let slug = m["slug"]
+            .as_str()
+            .filter(|s| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })?;
+        let image = m["cover"]["image_id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .and_then(|id| {
+                https_str(&format!(
+                    "https://images.igdb.com/igdb/image/upload/t_cover_big/{id}.jpg"
+                ))
+            });
+        Some(Info {
+            image,
+            title: string(&m["name"]),
+            link: https_str(&format!("https://www.igdb.com/games/{slug}")),
+            service: Some("IGDB".into()),
+            ..Default::default()
+        })
+    })
+}
+
+async fn igdb(c: &Client, client_id: &str, token: &str, title: &str) -> Result<Option<Info>> {
+    let escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+    let body = format!("search \"{escaped}\"; fields name,slug,cover.image_id; limit 5;");
+    let data = response(
+        c.post("https://api.igdb.com/v4/games")
+            .header("Client-ID", client_id)
+            .bearer_auth(token)
+            .body(body),
+    )
+    .await?;
+    Ok(igdb_info(&data, title))
+}
+
 async fn game(c: &Client, title: &str, steam_id: Option<u32>) -> Result<Info> {
     let sgdb_key = env_key("STEAMGRIDDB_API_KEY");
     if let Some(id) = steam_id {
@@ -478,12 +856,32 @@ async fn game(c: &Client, title: &str, steam_id: Option<u32>) -> Result<Info> {
         return Ok(info);
     }
     let mut info = steam_game(c, title).await.ok().flatten().unwrap_or_default();
+    if info.link.is_none()
+        && let Ok(Some(cs_match)) = cheapshark(c, title).await
+    {
+        if cs_match.link.is_some() {
+            info = cs_match;
+        } else if info.image.is_none() {
+            info.image = cs_match.image;
+        }
+    }
+    if info.link.is_none()
+        && let Ok(Some(gog_match)) = gog(c, title).await
+    {
+        info = gog_match;
+    }
     if info.image.is_none()
         && info.link.is_none()
         && let Some(api_key) = env_key("RAWG_API_KEY")
         && let Ok(Some(rawg_match)) = rawg(c, &api_key, title).await
     {
         info = rawg_match;
+    }
+    if info.link.is_none()
+        && let (Some(client_id), Some(token)) = (env_key("IGDB_CLIENT_ID"), env_key("IGDB_ACCESS_TOKEN"))
+        && let Ok(Some(igdb_match)) = igdb(c, &client_id, &token, title).await
+    {
+        info = igdb_match;
     }
     if info.image.is_none()
         && let Some(api_key) = sgdb_key.as_deref()
@@ -583,6 +981,15 @@ pub async fn resolve(c: &Client, q: &Query) -> Result<Info> {
                 && (info.image.is_some() || info.link.is_some())
             {
                 return primary;
+            }
+            if *tv {
+                if let Ok(info) = cinemeta(c, "series", title, *date).await
+                    && (info.image.is_some() || info.link.is_some())
+                {
+                    return Ok(info);
+                }
+            } else if let Ok(Some(info)) = itunes_movie(c, title, *date).await {
+                return Ok(info);
             }
             if let Some(api_key) = env_key("OMDB_API_KEY")
                 && let Ok(Some(info)) = omdb(c, &api_key, title, *tv, *date).await
@@ -696,6 +1103,54 @@ mod tests {
         assert_eq!(omdb_res.year, Some(2016));
         assert!(omdb_info(&json!({"Response":"True","Title":"Arrival","imdbID":"bad"}), "Arrival").is_none());
         assert!(omdb_info(&json!({"Response":"False","Title":"Arrival","imdbID":"tt2543164"}), "Arrival").is_none());
+
+        let kitsu_data = json!({"data":[{"attributes":{
+            "slug":"sousou-no-frieren",
+            "canonicalTitle":"Sousou no Frieren",
+            "titles":{"en":"Frieren: Beyond Journey's End","en_jp":"Sousou no Frieren"},
+            "abbreviatedTitles":["Frieren"],
+            "episodeCount":28,
+            "posterImage":{"large":"https://media.kitsu.app/poster.jpg"}
+        }}]});
+        let ki = kitsu_info(&kitsu_data, "Frieren", None).unwrap();
+        assert_eq!(ki.service.as_deref(), Some("Kitsu"));
+        assert_eq!(ki.episodes, Some(28));
+        assert_eq!(ki.link.as_deref(), Some("https://kitsu.io/anime/sousou-no-frieren"));
+
+        let jikan_data = json!({"data":[{"url":"https://myanimelist.net/anime/52991/Frieren","title":"Sousou no Frieren","title_english":"Frieren: Beyond Journey's End","title_synonyms":["Frieren"],"episodes":28,"images":{"jpg":{"large_image_url":"https://cdn.myanimelist.net/images/1.jpg"}}}]});
+        let ji = jikan_info(&jikan_data, "Frieren", None).unwrap();
+        assert_eq!(ji.service.as_deref(), Some("MyAnimeList"));
+        assert_eq!(ji.episodes, Some(28));
+
+        let cs_data = json!([{"external":"Hades","steamAppID":"1145360","thumb":"https://shared.fastly.steamstatic.com/t.jpg"}]);
+        let cs = cheapshark_info(&cs_data, "Hades").unwrap();
+        assert_eq!(cs.service.as_deref(), Some("Steam"));
+        assert_eq!(cs.link.as_deref(), Some("https://store.steampowered.com/app/1145360/"));
+
+        let gog_data = json!({"products":[
+            {"productType":"dlc","title":"Cyberpunk 2077","storeLink":"https://www.gog.com/en/game/dlc","coverHorizontal":"https://images.gog-statics.com/dlc.jpg"},
+            {"productType":"game","title":"Cyberpunk 2077","storeLink":"https://www.gog.com/en/game/cyberpunk_2077","coverHorizontal":"https://images.gog-statics.com/cp.jpg"}
+        ]});
+        let g = gog_info(&gog_data, "Cyberpunk 2077").unwrap();
+        assert_eq!(g.service.as_deref(), Some("GOG"));
+        assert_eq!(g.link.as_deref(), Some("https://www.gog.com/en/game/cyberpunk_2077"));
+
+        let igdb_data = json!([{"name":"Hollow Knight","slug":"hollow-knight","cover":{"image_id":"co1rgi"}}]);
+        let ig = igdb_info(&igdb_data, "Hollow Knight").unwrap();
+        assert_eq!(ig.service.as_deref(), Some("IGDB"));
+        assert_eq!(ig.image.as_deref(), Some("https://images.igdb.com/igdb/image/upload/t_cover_big/co1rgi.jpg"));
+
+        let discogs_data = json!({"results":[{"title":"Artist - Track","cover_image":"https://i.discogs.com/art.jpg","uri":"/release/12345-Artist-Track"}]});
+        let dc = discogs_info(&discogs_data, "Track", "Artist").unwrap();
+        assert_eq!(dc.service.as_deref(), Some("Discogs"));
+        assert_eq!(dc.link.as_deref(), Some("https://www.discogs.com/release/12345-Artist-Track"));
+
+        let itm = json!({"results":[{"trackName":"Arrival","releaseDate":"2016-11-11T08:00:00Z","artworkUrl100":"https://is1-ssl.mzstatic.com/100x100bb.jpg","trackViewUrl":"https://itunes.apple.com/movie/arrival/id1"}]});
+        let mv = itunes_movie_info(&itm, "Arrival", Some(2016)).unwrap();
+        assert_eq!(mv.service.as_deref(), Some("Apple TV"));
+        assert_eq!(mv.image.as_deref(), Some("https://is1-ssl.mzstatic.com/600x600bb.jpg"));
+        assert!(has_cjk("ハルジオン"));
+        assert!(!has_cjk("One More Time"));
     }
 
     #[test]
@@ -730,7 +1185,7 @@ mod tests {
     #[ignore = "contacts public metadata catalogs"]
     async fn live_catalogs() {
         let c = Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(10))
             .user_agent("AIO-RPC/0.1 (desktop presence)")
             .build()
             .unwrap();
@@ -748,6 +1203,26 @@ mod tests {
                 steam_game(&c, "Hades")
                     .await
                     .map(Option::unwrap_or_default),
+            ),
+            (
+                &["Kitsu"][..],
+                kitsu(&c, "Frieren", None)
+                    .await
+                    .map(Option::unwrap_or_default),
+            ),
+            (
+                &["Steam"][..],
+                cheapshark(&c, "Hades")
+                    .await
+                    .map(Option::unwrap_or_default),
+            ),
+            (
+                &["IMDb"][..],
+                cinemeta(&c, "series", "Severance", Some(2022)).await,
+            ),
+            (
+                &["Apple Music", "Deezer", "MusicBrainz"][..],
+                music(&c, "ハルジオン", "YOASOBI").await,
             ),
             (
                 &["Apple Music", "Deezer", "MusicBrainz"][..],

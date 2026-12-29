@@ -113,7 +113,10 @@ impl Info {
                 });
             }
         }
-        if self.service.as_deref() == Some("AniList") {
+        if matches!(
+            self.service.as_deref(),
+            Some("AniList" | "Kitsu" | "MyAnimeList")
+        ) {
             if let Some(ep) = e.episode {
                 let prefix = e
                     .season
@@ -205,7 +208,7 @@ impl Metadata {
             };
             let mut db = None;
             while let Some(query) = rx.recv().await {
-                let Ok(key) = serde_json::to_string(&("v3", &query)) else {
+                let Ok(key) = serde_json::to_string(&("v4", &query)) else {
                     continue;
                 };
                 let file = path.clone();
