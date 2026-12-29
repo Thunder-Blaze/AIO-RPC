@@ -10,6 +10,14 @@
 
 Local, cross-platform Discord Rich Presence daemon for Windows and Linux. It aggregates activity from native media players, browsers, games, code editors, and AI coding agents into a single priority-driven hub with an embedded web dashboard and system tray control.
 
+## Screenshots
+
+![AIO-RPC Dashboard Overview](docs/screenshots/dashboard.jpg)
+
+| YouTube | Music |
+| :---: | :---: |
+| ![Discord Rich Presence watching YouTube](docs/screenshots/discord-youtube.png) | ![Discord Rich Presence listening to music](docs/screenshots/discord-music.png) |
+
 ## Overview
 
 - **Single & multi-slot publishing** — pick the highest-priority active source (`single` mode) or maintain independent Discord IPC connections keyed by Application ID (`multi` mode).
@@ -164,7 +172,11 @@ Browser SMTC sessions without an artist/album default to **Watching** rather tha
 
 ## Games
 
-Configure explicit mappings under `[games."<executable>"]` (see [config.example.toml](config.example.toml)). Foreground Steam games are matched from local Steam library manifests on Windows and Linux (plus `SteamAppId` on Linux for Steam/Proton) and automatically receive header artwork and a **View on Steam** button. Non-Steam games without artwork or links are enriched via the metadata resolver when `sources.metadata = true`. Set `defer_to_discord = true` to suppress a mapped game.
+Foreground **Steam** games are matched from local Steam library manifests on Windows and Linux (plus `SteamAppId` on Linux for Steam/Proton) and automatically receive header artwork and a **View on Steam** button.
+
+Non-Steam games are also auto-detected when focused via Unity (`<Game>_Data/` / `UnityPlayer.dll`), Unreal Engine (`Binaries/Win64`), and common launcher library directories (e.g. `Games`, `YostarGames`, `GRYPHLINK`, `HoYoPlay`, `Epic Games`, `GOG Galaxy`, `Riot Games`, `XboxGames`), while skipping launchers, updaters, and crash handlers. Detected games stay active when you alt-tab until the process exits, and games without artwork/links are enriched via the metadata resolver when `sources.metadata = true`.
+
+For custom names, artwork, Steam IDs, or deferral, add explicit mappings under `[games."<executable>"]` (see [config.example.toml](config.example.toml)). Set `defer_to_discord = true` to suppress a mapped game.
 
 ## Editor & AI Agent Integrations
 

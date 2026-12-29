@@ -22,7 +22,7 @@ pub fn start(mut config: watch::Receiver<PresenceConfig>) -> mpsc::Receiver<Even
             let mut known = HashSet::new();
             if cfg.sources.desktop || cfg.sources.games {
                 let out = emit.clone();
-                let scanner = desktop::Desktop(cfg.clone());
+                let scanner = desktop::Desktop::new(cfg.clone());
                 tasks.spawn(async move { scanner.run(out).await });
             }
             if cfg.sources.media {

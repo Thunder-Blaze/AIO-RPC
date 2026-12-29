@@ -1,20 +1,44 @@
 use super::*;
 use serde_json::json;
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-pub struct Desktop(pub PresenceConfig);
+#[derive(Clone)]
+struct CachedGame {
+    exe: String,
+    title: String,
+    steam_id: Option<u32>,
+}
+
+#[derive(Clone)]
+pub struct Desktop {
+    cfg: PresenceConfig,
+    known_games: Arc<Mutex<HashMap<u32, CachedGame>>>,
+}
+impl Desktop {
+    pub fn new(cfg: PresenceConfig) -> Self {
+        Self {
+            cfg,
+            known_games: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+}
 #[async_trait::async_trait]
 impl ActivityProvider for Desktop {
     async fn run(&self, tx: mpsc::Sender<Event>) -> Result<()> {
-        poll(Self(self.0.clone()), tx, 5).await
+        poll(self.clone(), tx, 5).await
     }
 }
 #[async_trait::async_trait]
 impl Poll for Desktop {
     async fn sample(&mut self) -> Result<Vec<ActivityEvent>> {
-        let config = self.0.clone();
-        tokio::task::spawn_blocking(move || scan(&config)).await?
+        let config = self.cfg.clone();
+        let known = self.known_games.clone();
+        tokio::task::spawn_blocking(move || scan(&config, &known)).await?
     }
 }
 
@@ -188,7 +212,139 @@ fn game_event(
     }))
 }
 
-fn scan(cfg: &PresenceConfig) -> Result<Vec<ActivityEvent>> {
+fn is_ignored_game_helper(stem: &str) -> bool {
+    let lower = stem.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "steam"
+            | "steamwebhelper"
+            | "steam-runtime"
+            | "games"
+            | "gamesperf"
+            | "epicgameslauncher"
+            | "galaxyclient"
+            | "battle.net"
+            | "hoyoplay"
+            | "gryphlink"
+            | "riotclientservices"
+            | "explorer"
+            | "cmd"
+            | "pwsh"
+            | "powershell"
+    ) {
+        return true;
+    }
+    [
+        "launcher",
+        "updater",
+        "unins",
+        "installer",
+        "setup",
+        "crash",
+        "helper",
+        "webhelper",
+        "webview",
+        "bootstrap",
+        "anticheat",
+        "battleye",
+        "easyanticheat",
+        "cefprocess",
+        "unitycrashhandler",
+    ]
+    .iter()
+    .any(|bad| lower.contains(bad))
+}
+
+fn clean_game_title(raw: &str) -> Option<String> {
+    let mut s = raw.trim().replace('_', " ");
+    for suffix in ["-Win64-Shipping", "-Win32-Shipping", "-Linux-Shipping", "-Shipping"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.to_owned();
+        }
+    }
+    for region in [" EN", " GL", " JP", " CN", " KR", " TW", " Game"] {
+        if s.len() > region.len() + 2
+            && s.to_ascii_lowercase().ends_with(&region.to_ascii_lowercase())
+        {
+            s.truncate(s.len() - region.len());
+        }
+    }
+    let s = s.trim().to_owned();
+    (!s.is_empty() && s.chars().count() <= 80 && !s.contains(['/', '\\']) && !s.contains("://"))
+        .then_some(s)
+}
+
+fn has_game_library_ancestor(executable: &Path) -> bool {
+    executable.parent().into_iter().flat_map(Path::ancestors).any(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "games"
+                    | "yostargames"
+                    | "hoyoplay"
+                    | "gryphlink"
+                    | "epic games"
+                    | "gog galaxy"
+                    | "riot games"
+                    | "xboxgames"
+            )
+        })
+    })
+}
+
+fn is_unreal_binary(executable: &Path) -> bool {
+    let components: Vec<String> = executable
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    components
+        .windows(2)
+        .any(|w| w[0] == "binaries" && matches!(w[1].as_str(), "win64" | "win32" | "linux"))
+}
+
+fn detect_game_title(executable: &Path, stem: &str, window_title: Option<&str>) -> Option<String> {
+    if is_ignored_game_helper(stem) {
+        return None;
+    }
+    let raw_stem = executable.file_stem().and_then(|s| s.to_str()).unwrap_or(stem);
+    let unity = executable.parent().is_some_and(|dir| {
+        dir.join(format!("{raw_stem}_Data")).is_dir() || dir.join("UnityPlayer.dll").is_file()
+    });
+    let unreal = is_unreal_binary(executable);
+    let library = has_game_library_ancestor(executable);
+    if !unity && !unreal && !library {
+        return None;
+    }
+    if let Some(title) = window_title
+        .map(str::trim)
+        .filter(|t| {
+            !t.is_empty()
+                && t.chars().count() <= 80
+                && !t.contains(['/', '\\'])
+                && !t.contains("://")
+                && !t.to_ascii_lowercase().contains("launcher")
+        })
+    {
+        return Some(title.to_owned());
+    }
+    if unreal
+        && let Some(project_dir) = executable
+            .ancestors()
+            .skip_while(|p| {
+                !p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("binaries"))
+            })
+            .nth(1)
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+    {
+        return clean_game_title(project_dir);
+    }
+    clean_game_title(raw_stem)
+}
+
+fn scan(cfg: &PresenceConfig, known_games: &Arc<Mutex<HashMap<u32, CachedGame>>>) -> Result<Vec<ActivityEvent>> {
     let foreground = os::foreground();
     let active = foreground.as_ref().map(|(pid, _)| Pid::from_u32(*pid));
     let mut system = System::new();
@@ -200,6 +356,17 @@ fn scan(cfg: &PresenceConfig) -> Result<Vec<ActivityEvent>> {
         focus.insert(pid);
         parent = system.process(pid).and_then(|p| p.parent());
     }
+    if let Ok(mut cache) = known_games.lock() {
+        cache.retain(|pid, entry| {
+            system
+                .process(Pid::from_u32(*pid))
+                .is_some_and(|p| p.name().to_string_lossy().eq_ignore_ascii_case(&entry.exe))
+        });
+    }
+    let cached_pids: HashSet<u32> = known_games
+        .lock()
+        .map(|c| c.keys().copied().collect())
+        .unwrap_or_default();
     let selected: Vec<_> = system
         .processes()
         .iter()
@@ -207,6 +374,7 @@ fn scan(cfg: &PresenceConfig) -> Result<Vec<ActivityEvent>> {
             let exe = p.name().to_string_lossy().to_ascii_lowercase();
             let stem = exe.trim_end_matches(".exe");
             (focus.contains(pid)
+                || cached_pids.contains(&pid.as_u32())
                 || identify(stem).is_some()
                 || cfg
                     .games
@@ -244,18 +412,27 @@ fn scan(cfg: &PresenceConfig) -> Result<Vec<ActivityEvent>> {
                                 .is_some_and(|s| s.eq_ignore_ascii_case(k))
                         }))
             });
+            let cached = known_games
+                .lock()
+                .ok()
+                .and_then(|c| c.get(&pid.as_u32()).cloned());
             let installed = if active == Some(pid) {
                 p.exe().and_then(steam_install)
             } else {
                 None
             };
-            let steam = if active == Some(pid)
-                && !matches!(stem, "steam" | "steamwebhelper" | "steam-runtime")
-            {
+            let steam = if active == Some(pid) && !is_ignored_game_helper(stem) {
                 installed
                     .as_ref()
                     .map(|(id, _)| *id)
                     .or_else(|| os::steam_id(pid.as_u32()).filter(|id| *id != 0))
+            } else {
+                cached.as_ref().and_then(|c| c.steam_id)
+            };
+            let auto_title = if active == Some(pid) && installed.is_none() && steam.is_none() {
+                p.exe().and_then(|path| {
+                    detect_game_title(path, stem, foreground.as_ref().map(|(_, t)| t.as_str()))
+                })
             } else {
                 None
             };
@@ -267,12 +444,26 @@ fn scan(cfg: &PresenceConfig) -> Result<Vec<ActivityEvent>> {
             if game.is_some_and(|g| g.defer_to_discord) {
                 continue;
             }
-            if game.is_some() || steam.is_some() {
+            if game.is_some() || steam.is_some() || auto_title.is_some() || cached.is_some() {
                 let id = game.and_then(|g| g.steam_id).or(steam);
                 let title = game
                     .map(|g| g.name.as_str())
                     .or_else(|| installed.as_ref().map(|(_, name)| name.as_str()))
+                    .or(auto_title.as_deref())
+                    .or_else(|| cached.as_ref().map(|c| c.title.as_str()))
                     .unwrap_or(stem);
+                if (steam.is_some() || auto_title.is_some())
+                    && let Ok(mut cache) = known_games.lock()
+                {
+                    cache.insert(
+                        pid.as_u32(),
+                        CachedGame {
+                            exe: exe.clone(),
+                            title: title.to_owned(),
+                            steam_id: id,
+                        },
+                    );
+                }
                 rows.push(game_event(
                     pid,
                     &exe,
@@ -444,5 +635,52 @@ mod tests {
         assert!(with_art.url.is_none());
         assert!(with_art.large_url.is_none());
         assert!(with_art.buttons.is_empty());
+    }
+    #[test]
+    fn non_steam_game_detection_and_launcher_filtering() {
+        let root = std::env::temp_dir().join(format!("aio-rpc-unity-{}", std::process::id()));
+        let data = root.join("Arknights_Data");
+        std::fs::create_dir_all(&data).unwrap();
+        let exe = root.join("Arknights.exe");
+        assert_eq!(
+            detect_game_title(&exe, "arknights", Some("Arknights")).as_deref(),
+            Some("Arknights")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert!(
+            detect_game_title(
+                Path::new(r"D:\YostarGames\Arknights_EN_Gamelauncher\Arknights_EN_Gamelauncher.exe"),
+                "arknights_en_gamelauncher",
+                Some("Arknights")
+            )
+            .is_none()
+        );
+        assert!(
+            detect_game_title(
+                Path::new(r"D:\GRYPHLINK\Games.exe"),
+                "games",
+                Some("GRYPHLINK")
+            )
+            .is_none()
+        );
+        assert_eq!(
+            detect_game_title(
+                Path::new(r"D:\GRYPHLINK\games\EndField Game\Endfield.exe"),
+                "endfield",
+                Some("Endfield")
+            )
+            .as_deref(),
+            Some("Endfield")
+        );
+        assert_eq!(
+            detect_game_title(
+                Path::new(r"D:\Games\SampleGame\Binaries\Win64\SampleGame-Win64-Shipping.exe"),
+                "samplegame-win64-shipping",
+                None
+            )
+            .as_deref(),
+            Some("SampleGame")
+        );
     }
 }
