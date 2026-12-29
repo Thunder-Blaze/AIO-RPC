@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.1.0)
+        required: true
+        type: string
+      draft:
+        description: Create as draft release
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: Mark as prerelease
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  extensions:
+    name: Browser Extensions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build Chromium and Firefox MV3 extensions
+        run: bun run --cwd extension build
+
+      - name: Package extension archives
+        run: |
+          mkdir -p release-assets
+          (cd extension/.output/chrome-mv3 && zip -r ../../../release-assets/AIO-RPC-extension-chrome-mv3.zip .)
+          (cd extension/.output/firefox-mv3 && zip -r ../../../release-assets/AIO-RPC-extension-firefox-mv3.zip .)
+
+      - name: Upload extension artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: extensions
+          path: release-assets/*.zip
+          if-no-files-found: error
+
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: aio-rpc.exe
+            archive: zip
+          - name: linux-x64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: aio-rpc
+            archive: tar.gz
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            binary: aio-rpc
+            archive: tar.gz
+          - name: macos-x64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            binary: aio-rpc
+            archive: tar.gz
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Build embedded dashboard
+        run: |
+          bun install --frozen-lockfile
+          bun run --cwd ui build
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }} -p aio-rpc
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $stage = "stage/${{ matrix.name }}"
+          New-Item -ItemType Directory -Force -Path $stage, "release-assets" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" "$stage/${{ matrix.binary }}"
+          foreach ($item in @("README.md", "config.example.toml", "integrations")) {
+            Copy-Item $item -Destination $stage -Recurse
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "release-assets/AIO-RPC-${{ matrix.name }}.zip" -Force
+
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          stage="stage/AIO-RPC-${{ matrix.name }}"
+          mkdir -p "$stage" release-assets
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" "$stage/${{ matrix.binary }}"
+          chmod +x "$stage/${{ matrix.binary }}"
+          cp -r README.md config.example.toml integrations "$stage/"
+          tar -czf "release-assets/AIO-RPC-${{ matrix.name }}.tar.gz" -C stage "AIO-RPC-${{ matrix.name }}"
+
+      - name: Upload platform artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.name }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [extensions, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-assets
+          sha256sum AIO-RPC-* > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            args=(release create "$TAG" release-assets/* --title "$TAG" --generate-notes --target "${{ github.sha }}")
+            if [ "$DRAFT" = "true" ]; then
+              args+=(--draft)
+            fi
+            if [ "$PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            gh "${args[@]}"
+          fi

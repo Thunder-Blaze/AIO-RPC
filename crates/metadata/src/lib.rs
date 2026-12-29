@@ -19,6 +19,7 @@ enum Query {
     Anime(String, Option<u32>),
     Music(String, String),
     Film(String, bool, Option<u32>, Option<u32>),
+    YouTube(String, String),
 }
 impl Query {
     fn from_event(e: &ActivityEvent) -> Option<Self> {
@@ -70,6 +71,17 @@ impl Query {
                     e.season,
                 ))
             }
+            Category::Browser
+                if matches!(e.provider.as_str(), "smtc" | "mpris")
+                    && e.artwork_url.is_none()
+                    && e.album.is_none()
+                    && e.subtitle.as_deref().is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                Some(Self::YouTube(
+                    title.into(),
+                    e.subtitle.clone().unwrap_or_default().trim().into(),
+                ))
+            }
             _ => None,
         }
     }
@@ -95,11 +107,17 @@ impl Info {
         if self.image.is_some() && allow_image {
             e.artwork_url = self.image.clone();
         }
-        if self.title.is_some() && e.category != Category::Game {
+        if self.title.is_some()
+            && !matches!(e.category, Category::Game | Category::Browser)
+        {
             e.title = self.title.clone();
         }
         if e.album.is_none() {
             e.album = self.album.clone();
+        }
+        let is_youtube = self.service.as_deref() == Some("YouTube");
+        if is_youtube {
+            e.activity_type = Some(aio_core::ActivityType::Watching);
         }
         if let (Some(url), Some(service)) = (&self.link, &self.service) {
             e.url.get_or_insert_with(|| url.clone());
@@ -107,8 +125,13 @@ impl Info {
                 e.large_url.get_or_insert_with(|| url.clone());
             }
             if e.buttons.len() < 2 && !e.buttons.iter().any(|b| b.url == *url) {
+                let label = if is_youtube {
+                    "Watch on YouTube".into()
+                } else {
+                    format!("View on {service}")
+                };
                 e.buttons.push(Button {
-                    label: format!("View on {service}"),
+                    label,
                     url: url.clone(),
                 });
             }
@@ -208,7 +231,7 @@ impl Metadata {
             };
             let mut db = None;
             while let Some(query) = rx.recv().await {
-                let Ok(key) = serde_json::to_string(&("v4", &query)) else {
+                let Ok(key) = serde_json::to_string(&("v5", &query)) else {
                     continue;
                 };
                 let file = path.clone();
@@ -404,6 +427,50 @@ mod tests {
         aio_core::Event::Update(Box::new(missing_art))
             .validate()
             .unwrap();
+    }
+
+    #[test]
+    fn youtube_smtc_routing_and_apply() {
+        let mut e: ActivityEvent = serde_json::from_value(json!({
+            "source_id":"os:smtc:1","category":"browser","provider":"smtc","browser":"firefox",
+            "title":"Frieren: Beyond Journey's End | OFFICIAL TRAILER","subtitle":"Crunchyroll",
+            "activity_type":"listening"
+        }))
+        .unwrap();
+        assert_eq!(
+            Query::from_event(&e),
+            Some(Query::YouTube(
+                "Frieren: Beyond Journey's End | OFFICIAL TRAILER".into(),
+                "Crunchyroll".into()
+            ))
+        );
+        let mut with_album = e.clone();
+        with_album.album = Some("Album".into());
+        assert!(Query::from_event(&with_album).is_none());
+
+        let mut no_channel = e.clone();
+        no_channel.subtitle = None;
+        assert!(Query::from_event(&no_channel).is_none());
+
+        let info = Info {
+            image: Some("https://i.ytimg.com/vi/Iwr1aLEDpe4/hqdefault.jpg".into()),
+            title: Some("Canonical".into()),
+            link: Some("https://www.youtube.com/watch?v=Iwr1aLEDpe4".into()),
+            service: Some("YouTube".into()),
+            ..Default::default()
+        };
+        info.apply(&mut e);
+        assert_eq!(e.activity_type, Some(aio_core::ActivityType::Watching));
+        assert_eq!(
+            e.title.as_deref(),
+            Some("Frieren: Beyond Journey's End | OFFICIAL TRAILER")
+        );
+        assert_eq!(e.artwork_url, info.image);
+        assert_eq!(e.url, info.link);
+        assert_eq!(e.large_url, info.link);
+        assert_eq!(e.buttons.len(), 1);
+        assert_eq!(e.buttons[0].label, "Watch on YouTube");
+        aio_core::Event::Update(Box::new(e)).validate().unwrap();
     }
 
     #[tokio::test]

@@ -961,11 +961,129 @@ async fn show(c: &Client, title: &str, date: Option<u32>, season: Option<u32>) -
     Ok(Info::default())
 }
 
+async fn text_response(req: reqwest::RequestBuilder, max_bytes: usize) -> Result<String> {
+    let mut r = req.send().await?.error_for_status()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = r.chunk().await? {
+        ensure!(bytes.len() + chunk.len() <= max_bytes, "response too large");
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8(bytes)?)
+}
+fn valid_youtube_id(id: &str) -> bool {
+    id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+fn youtube_info_for_id(id: &str, title: Option<String>) -> Option<Info> {
+    if !valid_youtube_id(id) {
+        return None;
+    }
+    Some(Info {
+        image: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+        title,
+        link: Some(format!("https://www.youtube.com/watch?v={id}")),
+        service: Some("YouTube".into()),
+        ..Default::default()
+    })
+}
+fn youtube_api_info(data: &Value, title: &str, channel: &str) -> Option<Info> {
+    data["items"].as_array()?.iter().find_map(|item| {
+        let id = item["id"]["videoId"].as_str()?;
+        let snippet = &item["snippet"];
+        if !matches(title, &snippet["title"])
+            || !snippet["channelTitle"]
+                .as_str()
+                .is_some_and(|c| artist_matches(channel, c))
+        {
+            return None;
+        }
+        youtube_info_for_id(id, string(&snippet["title"]))
+    })
+}
+fn runs_text(v: &Value) -> Option<String> {
+    v["simpleText"].as_str().map(str::to_owned).or_else(|| {
+        let parts: Vec<_> = v["runs"]
+            .as_array()?
+            .iter()
+            .filter_map(|r| r["text"].as_str())
+            .collect();
+        (!parts.is_empty()).then(|| parts.concat())
+    })
+}
+fn youtube_search_info(data: &Value, title: &str, channel: &str) -> Option<Info> {
+    let sections = data["contents"]["twoColumnSearchResultsRenderer"]["primaryContents"]
+        ["sectionListRenderer"]["contents"]
+        .as_array()?;
+    for section in sections {
+        let Some(items) = section["itemSectionRenderer"]["contents"].as_array() else {
+            continue;
+        };
+        for item in items {
+            let v = &item["videoRenderer"];
+            let Some(id) = v["videoId"].as_str() else {
+                continue;
+            };
+            let Some(cand_title) = runs_text(&v["title"]) else {
+                continue;
+            };
+            let Some(cand_channel) =
+                runs_text(&v["ownerText"]).or_else(|| runs_text(&v["longBylineText"]))
+            else {
+                continue;
+            };
+            if key(&cand_title) == key(title) && artist_matches(channel, &cand_channel) {
+                return youtube_info_for_id(id, Some(cand_title));
+            }
+        }
+    }
+    None
+}
+fn extract_yt_initial_data(html: &str) -> Option<Value> {
+    let rest = html.split_once("var ytInitialData = ")?.1;
+    let json_text = rest.split_once(";</script>")?.0;
+    serde_json::from_str(json_text).ok()
+}
+async fn youtube(c: &Client, title: &str, channel: &str) -> Result<Info> {
+    let query = format!("{channel} {title}");
+    if let Some(api_key) = env_key("YOUTUBE_API_KEY")
+        && let Ok(data) = response(
+            c.get("https://www.googleapis.com/youtube/v3/search")
+                .query(&[
+                    ("part", "snippet"),
+                    ("type", "video"),
+                    ("maxResults", "5"),
+                    ("q", query.trim()),
+                    ("key", api_key.as_str()),
+                ]),
+        )
+        .await
+        && let Some(info) = youtube_api_info(&data, title, channel)
+    {
+        return Ok(info);
+    }
+    let html = text_response(
+        c.get("https://www.youtube.com/results")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            )
+            .query(&[("search_query", query.trim())]),
+        4_000_000,
+    )
+    .await?;
+    Ok(extract_yt_initial_data(&html)
+        .and_then(|data| youtube_search_info(&data, title, channel))
+        .unwrap_or_default())
+}
+
 pub async fn resolve(c: &Client, q: &Query) -> Result<Info> {
     match q {
         Query::Game(title, steam_id) => game(c, title, *steam_id).await,
         Query::Anime(title, season) => Ok(anime(c, title, *season).await?.unwrap_or_default()),
         Query::Music(title, artist) => music(c, title, artist).await,
+        Query::YouTube(title, channel) => youtube(c, title, channel).await,
         Query::Film(title, tv, date, season) => {
             if let Some(api_key) = env_key("TMDB_API_KEY")
                 && let Ok(Some(info)) = tmdb(c, &api_key, title, *tv, *date).await
@@ -1151,6 +1269,33 @@ mod tests {
         assert_eq!(mv.image.as_deref(), Some("https://is1-ssl.mzstatic.com/600x600bb.jpg"));
         assert!(has_cjk("ハルジオン"));
         assert!(!has_cjk("One More Time"));
+
+        let yt_api = json!({"items":[
+            {"id":{"videoId":"bad"},"snippet":{"title":"Clip","channelTitle":"Chan"}},
+            {"id":{"videoId":"Iwr1aLEDpe4"},"snippet":{"title":"Clip","channelTitle":"Other"}},
+            {"id":{"videoId":"Iwr1aLEDpe4"},"snippet":{"title":"Clip","channelTitle":"Chan"}}
+        ]});
+        let yta = youtube_api_info(&yt_api, "Clip", "Chan").unwrap();
+        assert_eq!(yta.service.as_deref(), Some("YouTube"));
+        assert_eq!(
+            yta.image.as_deref(),
+            Some("https://i.ytimg.com/vi/Iwr1aLEDpe4/hqdefault.jpg")
+        );
+        assert_eq!(
+            yta.link.as_deref(),
+            Some("https://www.youtube.com/watch?v=Iwr1aLEDpe4")
+        );
+
+        let yt_html = json!({"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[
+            {"videoRenderer":{"videoId":"01WEqntM1NI","title":{"runs":[{"text":"Sample Video"}]},"ownerText":{"runs":[{"text":"Wrong"}]}}},
+            {"videoRenderer":{"videoId":"Iwr1aLEDpe4","title":{"runs":[{"text":"Sample Video"}]},"ownerText":{"runs":[{"text":"Crunchyroll"}]}}}
+        ]}}]}}}}});
+        let yts = youtube_search_info(&yt_html, "Sample Video", "Crunchyroll").unwrap();
+        assert_eq!(
+            yts.image.as_deref(),
+            Some("https://i.ytimg.com/vi/Iwr1aLEDpe4/hqdefault.jpg")
+        );
+        assert!(youtube_search_info(&yt_html, "Sample Video", "Unknown").is_none());
     }
 
     #[test]
@@ -1223,6 +1368,15 @@ mod tests {
             (
                 &["Apple Music", "Deezer", "MusicBrainz"][..],
                 music(&c, "ハルジオン", "YOASOBI").await,
+            ),
+            (
+                &["YouTube"][..],
+                youtube(
+                    &c,
+                    "Frieren: Beyond Journey's End | OFFICIAL TRAILER",
+                    "Crunchyroll",
+                )
+                .await,
             ),
             (
                 &["Apple Music", "Deezer", "MusicBrainz"][..],

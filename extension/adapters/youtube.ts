@@ -37,6 +37,7 @@ export default {
       );
     if (item.is_live) item.duration_secs = undefined;
     item.url = url;
+    item.large_url = url;
     item.buttons = [{ label: "Watch on YouTube", url }];
     item.artwork_url = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
     return item;
