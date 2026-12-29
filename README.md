@@ -162,7 +162,7 @@ To pin WebSocket writes to one extension install, set `AIO_RPC_EXTENSION_ORIGIN`
 
 | Media / Source | Catalog Fallback Chain |
 | --- | --- |
-| Games | Detected Steam games get Steam CDN art + **View on Steam** immediately. Otherwise: **Steam Store Search** → **CheapShark** (upgrades to Steam if `steamAppID` exists) → **GOG Catalog** → optional `RAWG_API_KEY` ([RAWG](https://rawg.io/apidocs)) → optional `IGDB_CLIENT_ID` + `IGDB_ACCESS_TOKEN` ([IGDB](https://api-docs.igdb.com/)) → optional `STEAMGRIDDB_API_KEY` ([SteamGridDB](https://www.steamgriddb.com/api/v2)). |
+| Games | Detected Steam games get Steam CDN art + **View on Steam** immediately. Otherwise: **Steam Store Search** → **CheapShark** (upgrades to Steam if `steamAppID` exists) → **GOG Catalog** → **iTunes App Store** (512×512 icon, covers cross-platform/gacha games like Arknights) → optional `RAWG_API_KEY` ([RAWG](https://rawg.io/apidocs)) → optional `IGDB_CLIENT_ID` + `IGDB_ACCESS_TOKEN` ([IGDB](https://api-docs.igdb.com/)) → optional `STEAMGRIDDB_API_KEY` ([SteamGridDB](https://www.steamgriddb.com/api/v2)) → **Wikipedia** summary fallback. |
 | Anime | **AniList** → **Kitsu** → **Jikan (MyAnimeList)** — cover art, canonical title, episode count (`Episode 4 of 28`), and catalog button. |
 | TV series | Optional `TMDB_API_KEY` ([TMDB](https://developer.themoviedb.org/reference/search-tv)) → **TVmaze** (upgrades Japanese animation to AniList/Kitsu/MAL) → **Cinemeta Series** (IMDb) → optional `OMDB_API_KEY` (IMDb). |
 | Movies | Optional `TMDB_API_KEY` ([TMDB](https://developer.themoviedb.org/reference/search-tv)) → **Cinemeta** (IMDb) → **iTunes Movies** (Apple TV) → optional `OMDB_API_KEY` (IMDb). |

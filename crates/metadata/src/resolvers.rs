@@ -844,6 +844,74 @@ async fn igdb(c: &Client, client_id: &str, token: &str, title: &str) -> Result<O
     Ok(igdb_info(&data, title))
 }
 
+fn itunes_game_info(data: &Value, title: &str) -> Option<Info> {
+    data["results"].as_array()?.iter().find_map(|m| {
+        if m["primaryGenreName"].as_str() != Some("Games") || !matches(title, &m["trackName"]) {
+            return None;
+        }
+        let image = https_value(&m["artworkUrl512"]).or_else(|| {
+            string(&m["artworkUrl100"])
+                .map(|url| url.replace("100x100bb", "512x512bb"))
+                .and_then(|url| https_str(&url))
+        });
+        let link = https_value(&m["trackViewUrl"]);
+        if image.is_none() && link.is_none() {
+            return None;
+        }
+        Some(Info {
+            image,
+            title: string(&m["trackName"]),
+            link,
+            service: Some("App Store".into()),
+            year: year(&m["releaseDate"]),
+            ..Default::default()
+        })
+    })
+}
+
+async fn itunes_game(c: &Client, title: &str) -> Result<Option<Info>> {
+    let data = response(c.get("https://itunes.apple.com/search").query(&[
+        ("term", title),
+        ("entity", "software"),
+        ("limit", "5"),
+    ]))
+    .await?;
+    Ok(itunes_game_info(&data, title))
+}
+
+fn wikipedia_game_info(data: &Value, title: &str) -> Option<Info> {
+    if data["type"].as_str() != Some("standard") || !matches(title, &data["title"]) {
+        return None;
+    }
+    let desc = data["description"].as_str()?.to_ascii_lowercase();
+    if !desc.contains("video game") && !desc.contains("game") {
+        return None;
+    }
+    let image = https_value(&data["originalimage"]["source"])
+        .or_else(|| https_value(&data["thumbnail"]["source"]));
+    let link = https_value(&data["content_urls"]["desktop"]["page"])
+        .filter(|u| u.starts_with("https://en.wikipedia.org/wiki/"));
+    if image.is_none() && link.is_none() {
+        return None;
+    }
+    Some(Info {
+        image,
+        title: string(&data["title"]),
+        link,
+        service: Some("Wikipedia".into()),
+        ..Default::default()
+    })
+}
+
+async fn wikipedia_game(c: &Client, title: &str) -> Result<Option<Info>> {
+    let mut url = reqwest::Url::parse("https://en.wikipedia.org/api/rest_v1/page/summary")?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("invalid catalog base"))?
+        .push(&title.replace(' ', "_"));
+    let data = response(c.get(url)).await?;
+    Ok(wikipedia_game_info(&data, title))
+}
+
 async fn game(c: &Client, title: &str, steam_id: Option<u32>) -> Result<Info> {
     let sgdb_key = env_key("STEAMGRIDDB_API_KEY");
     if let Some(id) = steam_id {
@@ -870,6 +938,11 @@ async fn game(c: &Client, title: &str, steam_id: Option<u32>) -> Result<Info> {
     {
         info = gog_match;
     }
+    if info.link.is_none()
+        && let Ok(Some(app_match)) = itunes_game(c, title).await
+    {
+        info = app_match;
+    }
     if info.image.is_none()
         && info.link.is_none()
         && let Some(api_key) = env_key("RAWG_API_KEY")
@@ -878,7 +951,8 @@ async fn game(c: &Client, title: &str, steam_id: Option<u32>) -> Result<Info> {
         info = rawg_match;
     }
     if info.link.is_none()
-        && let (Some(client_id), Some(token)) = (env_key("IGDB_CLIENT_ID"), env_key("IGDB_ACCESS_TOKEN"))
+        && let (Some(client_id), Some(token)) =
+            (env_key("IGDB_CLIENT_ID"), env_key("IGDB_ACCESS_TOKEN"))
         && let Ok(Some(igdb_match)) = igdb(c, &client_id, &token, title).await
     {
         info = igdb_match;
@@ -892,6 +966,15 @@ async fn game(c: &Client, title: &str, steam_id: Option<u32>) -> Result<Info> {
             info.link = sgdb_match.link;
             info.service = sgdb_match.service;
         }
+    }
+    if info.link.is_none()
+        && let Ok(Some(wiki_match)) = wikipedia_game(c, title).await
+    {
+        if info.image.is_none() {
+            info.image = wiki_match.image;
+        }
+        info.link = wiki_match.link;
+        info.service = wiki_match.service;
     }
     Ok(info)
 }
@@ -1296,6 +1379,23 @@ mod tests {
             Some("https://i.ytimg.com/vi/Iwr1aLEDpe4/hqdefault.jpg")
         );
         assert!(youtube_search_info(&yt_html, "Sample Video", "Unknown").is_none());
+
+        let app_data = json!({"results":[
+            {"primaryGenreName":"Utilities","trackName":"Arknights","artworkUrl512":"https://is1-ssl.mzstatic.com/bad.jpg","trackViewUrl":"https://apps.apple.com/us/app/bad/id1"},
+            {"primaryGenreName":"Games","trackName":"Arknights","artworkUrl512":"https://is1-ssl.mzstatic.com/ark.jpg","trackViewUrl":"https://apps.apple.com/us/app/arknights/id1464872022"}
+        ]});
+        let ak = itunes_game_info(&app_data, "Arknights").unwrap();
+        assert_eq!(ak.service.as_deref(), Some("App Store"));
+        assert_eq!(ak.image.as_deref(), Some("https://is1-ssl.mzstatic.com/ark.jpg"));
+
+        let wiki_data = json!({
+            "type":"standard","title":"Arknights","description":"2019 video game",
+            "thumbnail":{"source":"https://upload.wikimedia.org/ak.png"},
+            "content_urls":{"desktop":{"page":"https://en.wikipedia.org/wiki/Arknights"}}
+        });
+        let wk = wikipedia_game_info(&wiki_data, "Arknights").unwrap();
+        assert_eq!(wk.service.as_deref(), Some("Wikipedia"));
+        assert!(wikipedia_game_info(&json!({"type":"standard","title":"Arknights","description":"2019 film"}), "Arknights").is_none());
     }
 
     #[test]
@@ -1358,6 +1458,18 @@ mod tests {
             (
                 &["Steam"][..],
                 cheapshark(&c, "Hades")
+                    .await
+                    .map(Option::unwrap_or_default),
+            ),
+            (
+                &["App Store"][..],
+                itunes_game(&c, "Arknights")
+                    .await
+                    .map(Option::unwrap_or_default),
+            ),
+            (
+                &["Wikipedia"][..],
+                wikipedia_game(&c, "Arknights")
                     .await
                     .map(Option::unwrap_or_default),
             ),

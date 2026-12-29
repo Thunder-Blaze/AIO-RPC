@@ -231,7 +231,7 @@ impl Metadata {
             };
             let mut db = None;
             while let Some(query) = rx.recv().await {
-                let Ok(key) = serde_json::to_string(&("v5", &query)) else {
+                let Ok(key) = serde_json::to_string(&("v6", &query)) else {
                     continue;
                 };
                 let file = path.clone();
