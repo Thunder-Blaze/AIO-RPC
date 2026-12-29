@@ -154,6 +154,40 @@ fn manifest(data: &str, folder: &str) -> Option<String> {
     field("name").map(str::to_owned)
 }
 
+fn game_event(
+    pid: Pid,
+    exe: &str,
+    title: &str,
+    steam_id: Option<u32>,
+    artwork_url: Option<&str>,
+) -> Result<ActivityEvent> {
+    let artwork = artwork_url.map(str::to_owned).or_else(|| {
+        steam_id.map(|id| {
+            format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}/header.jpg"
+            )
+        })
+    });
+    let store_url = steam_id.map(|id| format!("https://store.steampowered.com/app/{id}/"));
+    let buttons = store_url
+        .as_deref()
+        .map(|url| vec![json!({"label": "View on Steam", "url": url})])
+        .unwrap_or_default();
+    activity(json!({
+        "source_id": format!("game:{pid}"),
+        "provider": "game",
+        "category": "game",
+        "title": title,
+        "app": exe,
+        "steam_id": steam_id,
+        "artwork_url": artwork,
+        "url": store_url,
+        "large_url": store_url,
+        "buttons": buttons,
+        "ttl_secs": 15
+    }))
+}
+
 fn scan(cfg: &PresenceConfig) -> Result<Vec<ActivityEvent>> {
     let foreground = os::foreground();
     let active = foreground.as_ref().map(|(pid, _)| Pid::from_u32(*pid));
@@ -239,8 +273,13 @@ fn scan(cfg: &PresenceConfig) -> Result<Vec<ActivityEvent>> {
                     .map(|g| g.name.as_str())
                     .or_else(|| installed.as_ref().map(|(_, name)| name.as_str()))
                     .unwrap_or(stem);
-                let art=game.and_then(|g|g.artwork_url.clone()).or_else(||id.map(|i|format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{i}/header.jpg")));
-                rows.push(activity(json!({"source_id":format!("game:{pid}"),"provider":"game","category":"game","title":title,"app":exe,"steam_id":id,"artwork_url":art,"ttl_secs":15}))?);
+                rows.push(game_event(
+                    pid,
+                    &exe,
+                    title,
+                    id,
+                    game.and_then(|g| g.artwork_url.as_deref()),
+                )?);
                 continue;
             }
         }
@@ -320,5 +359,90 @@ mod tests {
     fn agents_and_editors() {
         assert_eq!(identify("omp").unwrap().0, "ai_agent");
         assert_eq!(identify("nvim").unwrap().0, "editor");
+    }
+    #[test]
+    fn steam_game_emits_store_link_and_button() {
+        let ev = game_event(Pid::from_u32(42), "portal2.exe", "Portal 2", Some(620), None).unwrap();
+        Event::Update(Box::new(ev.clone())).validate().unwrap();
+        assert_eq!(ev.source_id, "game:42");
+        assert_eq!(ev.provider, "game");
+        assert_eq!(ev.category, aio_core::Category::Game);
+        assert_eq!(ev.title.as_deref(), Some("Portal 2"));
+        assert_eq!(ev.app.as_deref(), Some("portal2.exe"));
+        assert_eq!(ev.steam_id, Some(620));
+        assert_eq!(
+            ev.artwork_url.as_deref(),
+            Some("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/620/header.jpg")
+        );
+        assert_eq!(ev.url.as_deref(), Some("https://store.steampowered.com/app/620/"));
+        assert_eq!(
+            ev.large_url.as_deref(),
+            Some("https://store.steampowered.com/app/620/")
+        );
+        assert_eq!(
+            ev.buttons,
+            vec![aio_core::Button {
+                label: "View on Steam".to_owned(),
+                url: "https://store.steampowered.com/app/620/".to_owned(),
+            }]
+        );
+    }
+    #[test]
+    fn custom_artwork_overrides_steam_header_and_keeps_button() {
+        let ev = game_event(
+            Pid::from_u32(42),
+            "portal2.exe",
+            "Portal 2",
+            Some(620),
+            Some("https://example.com/custom.jpg"),
+        )
+        .unwrap();
+        Event::Update(Box::new(ev.clone())).validate().unwrap();
+        assert_eq!(ev.steam_id, Some(620));
+        assert_eq!(ev.artwork_url.as_deref(), Some("https://example.com/custom.jpg"));
+        assert_eq!(ev.url.as_deref(), Some("https://store.steampowered.com/app/620/"));
+        assert_eq!(
+            ev.large_url.as_deref(),
+            Some("https://store.steampowered.com/app/620/")
+        );
+        assert_eq!(
+            ev.buttons,
+            vec![aio_core::Button {
+                label: "View on Steam".to_owned(),
+                url: "https://store.steampowered.com/app/620/".to_owned(),
+            }]
+        );
+    }
+    #[test]
+    fn non_steam_game_omits_store_link_and_buttons() {
+        let ev = game_event(Pid::from_u32(7), "custom.exe", "Custom Game", None, None).unwrap();
+        Event::Update(Box::new(ev.clone())).validate().unwrap();
+        assert_eq!(ev.provider, "game");
+        assert_eq!(ev.category, aio_core::Category::Game);
+        assert_eq!(ev.title.as_deref(), Some("Custom Game"));
+        assert_eq!(ev.app.as_deref(), Some("custom.exe"));
+        assert!(ev.steam_id.is_none());
+        assert!(ev.artwork_url.is_none());
+        assert!(ev.url.is_none());
+        assert!(ev.large_url.is_none());
+        assert!(ev.buttons.is_empty());
+
+        let with_art = game_event(
+            Pid::from_u32(7),
+            "custom.exe",
+            "Custom Game",
+            None,
+            Some("https://example.com/custom.png"),
+        )
+        .unwrap();
+        Event::Update(Box::new(with_art.clone())).validate().unwrap();
+        assert_eq!(
+            with_art.artwork_url.as_deref(),
+            Some("https://example.com/custom.png")
+        );
+        assert!(with_art.steam_id.is_none());
+        assert!(with_art.url.is_none());
+        assert!(with_art.large_url.is_none());
+        assert!(with_art.buttons.is_empty());
     }
 }

@@ -15,6 +15,7 @@ use tokio::sync::{Notify, mpsc};
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, Serialize)]
 enum Query {
+    Game(String, Option<u32>),
     Anime(String, Option<u32>),
     Music(String, String),
     Film(String, bool, Option<u32>, Option<u32>),
@@ -32,6 +33,13 @@ impl Query {
             return None;
         }
         match e.category {
+            Category::Game => {
+                if e.artwork_url.is_some() && !e.buttons.is_empty() {
+                    None
+                } else {
+                    Some(Self::Game(title.into(), e.steam_id))
+                }
+            }
             Category::Music => Some(Self::Music(
                 title.into(),
                 e.subtitle.clone().unwrap_or_default(),
@@ -79,12 +87,15 @@ struct Info {
 }
 impl Info {
     fn apply(&self, e: &mut ActivityEvent) {
-        if self.image.is_some()
-            && (e.category != Category::Music || e.artwork_url.is_none() || e.provider == "youtube")
-        {
+        let allow_image = match e.category {
+            Category::Game => e.artwork_url.is_none(),
+            Category::Music => e.artwork_url.is_none() || e.provider == "youtube",
+            _ => true,
+        };
+        if self.image.is_some() && allow_image {
             e.artwork_url = self.image.clone();
         }
-        if self.title.is_some() {
+        if self.title.is_some() && e.category != Category::Game {
             e.title = self.title.clone();
         }
         if e.album.is_none() {
@@ -194,7 +205,7 @@ impl Metadata {
             };
             let mut db = None;
             while let Some(query) = rx.recv().await {
-                let Ok(key) = serde_json::to_string(&("v2", &query)) else {
+                let Ok(key) = serde_json::to_string(&("v3", &query)) else {
                     continue;
                 };
                 let file = path.clone();
@@ -339,6 +350,57 @@ mod tests {
         assert_eq!(e.artwork_url, info.image);
         assert_eq!(e.large_url, info.link);
         aio_core::Event::Update(Box::new(e)).validate().unwrap();
+    }
+
+    #[test]
+    fn game_routing_and_apply_preserves_explicit_fields() {
+        let complete: ActivityEvent = serde_json::from_value(json!({
+            "source_id":"os:steam:1","category":"game","provider":"steam",
+            "title":"Hades","steam_id":1145360,
+            "artwork_url":"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1145360/header.jpg",
+            "buttons":[{"label":"View on Steam","url":"https://store.steampowered.com/app/1145360/"}]
+        }))
+        .unwrap();
+        assert!(Query::from_event(&complete).is_none());
+
+        let mut missing_btn = complete.clone();
+        missing_btn.buttons.clear();
+        assert_eq!(
+            Query::from_event(&missing_btn),
+            Some(Query::Game("Hades".into(), Some(1145360)))
+        );
+
+        let mut missing_art = complete.clone();
+        missing_art.artwork_url = None;
+        assert_eq!(
+            Query::from_event(&missing_art),
+            Some(Query::Game("Hades".into(), Some(1145360)))
+        );
+
+        let info = Info {
+            image: Some("https://cdn2.steamgriddb.com/grid/123.png".into()),
+            title: Some("Hades: Canonical".into()),
+            link: Some("https://store.steampowered.com/app/1145360/".into()),
+            service: Some("Steam".into()),
+            ..Default::default()
+        };
+        info.apply(&mut missing_btn);
+        assert_eq!(missing_btn.title.as_deref(), Some("Hades"));
+        assert_eq!(missing_btn.artwork_url, complete.artwork_url);
+        assert_eq!(missing_btn.buttons.len(), 1);
+        assert_eq!(missing_btn.buttons[0].label, "View on Steam");
+        assert_eq!(missing_btn.url, info.link);
+        assert_eq!(missing_btn.large_url, info.link);
+        aio_core::Event::Update(Box::new(missing_btn))
+            .validate()
+            .unwrap();
+
+        info.apply(&mut missing_art);
+        assert_eq!(missing_art.artwork_url, info.image);
+        assert_eq!(missing_art.title.as_deref(), Some("Hades"));
+        aio_core::Event::Update(Box::new(missing_art))
+            .validate()
+            .unwrap();
     }
 
     #[tokio::test]
