@@ -1,6 +1,6 @@
 # AIO-RPC
 
-![Version](https://img.shields.io/badge/version-0.1.0-0f172a?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.0.1-0f172a?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-2024%20edition-dea584?style=flat-square&logo=rust&logoColor=white)
 ![Tokio](https://img.shields.io/badge/async-Tokio-2b2b2b?style=flat-square)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6?style=flat-square&logo=typescript&logoColor=white)
@@ -10,13 +10,15 @@
 
 Local, cross-platform Discord Rich Presence daemon for Windows and Linux. It aggregates activity from native media players, browsers, games, code editors, and AI coding agents into a single priority-driven hub with an embedded web dashboard and system tray control.
 
+[Download the latest release](https://github.com/Thunder-Blaze/AIO-RPC/releases/latest) · [Quick start](#quick-start) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
 ## Screenshots
 
 ![AIO-RPC Dashboard Overview](docs/screenshots/dashboard.jpg)
 
-| YouTube | Music |
-| :---: | :---: |
-| ![Discord Rich Presence watching YouTube](docs/screenshots/discord-youtube.png) | ![Discord Rich Presence listening to music](docs/screenshots/discord-music.png) |
+| YouTube | Music | Arknights |
+| :---: | :---: | :---: |
+| ![Discord Rich Presence watching YouTube](docs/screenshots/discord-youtube.png) | ![Discord Rich Presence listening to music](docs/screenshots/discord-music.png) | ![Discord showing Arknights with game artwork and elapsed time](docs/screenshots/discord-arknights.png) |
 
 ## Overview
 
@@ -30,42 +32,16 @@ Local, cross-platform Discord Rich Presence daemon for Windows and Linux. It agg
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph Sources["Sources"]
-        EXT["Browser Extension (WXT MV3)"]
-        HOOKS["Editors & AI Agent Hooks"]
-        OS["OS Watchers (SMTC / MPRIS / mpv / Games / Focus)"]
-    end
+![Browser, native and editor events pass through local privacy and priority rules to the Discord IPC pool. The dashboard and optional metadata cache connect to the same engine.](docs/architecture.svg)
 
-    subgraph Daemon["AIO-RPC Daemon (127.0.0.1:47621)"]
-        HUB["Event Hub"]
-        AGG["Aggregator & Privacy"]
-        META[("Metadata Cache (SQLite)")]
-        IPC["Discord IPC Pool (Single / Multi)"]
-        UI["Svelte 5 Dashboard & Tray"]
-    end
-
-    DISCORD["Discord / Vesktop / arRPC"]
-
-    EXT -- "WS" --> HUB
-    HOOKS -- "HTTP" --> HUB
-    OS --> HUB
-    HUB --> AGG
-    AGG -- "opt-in lookup" --> META
-    META -- "cover & links" --> AGG
-    AGG --> IPC
-    IPC --> DISCORD
-    AGG -- "preview & status" --> UI
-    UI -- "config & pause" --> AGG
-```
+[Mermaid source](docs/architecture.mmd)
 
 | Path | Role |
 | --- | --- |
 | `crates/core` | Activity models, JSON Schema generation, TOML hot-reload config, privacy filters, priority engine, card rendering |
 | `crates/discord-ipc` | Binary IPC framing, socket/named-pipe discovery (Discord, Vesktop/arRPC, Flatpak, Snap), reconnect pool |
 | `crates/providers` | Windows SMTC, Linux MPRIS2, `mpv` IPC, foreground window, process, Git, and game watchers |
-| `crates/metadata` | Media filename parser, multi-API catalog resolvers (Steam, CheapShark, GOG, RAWG, IGDB, SteamGridDB, AniList, Kitsu, Jikan/MAL, TVmaze, Cinemeta, Apple TV, TMDB, OMDb, iTunes, Deezer, MusicBrainz, Discogs), SQLite cache |
+| `crates/metadata` | Media filename parser, multi-API catalog resolvers (Steam, CheapShark, GOG, GameDB, App Store, Wikipedia, RAWG, IGDB, SteamGridDB, AniList, Kitsu, Jikan/MAL, TVmaze, Cinemeta, Apple TV, TMDB, OMDb, iTunes, Deezer, MusicBrainz, Discogs), SQLite cache |
 | `crates/daemon` | Tokio daemon, Axum HTTP/WS API, embedded UI assets, Windows & Linux tray menus |
 | `extension` | WXT Manifest V3 extension targeting Chromium and Firefox/Gecko |
 | `ui` | Svelte 5 + Vite control dashboard (pre-built into `ui/dist` for Cargo-only builds) |
@@ -74,7 +50,14 @@ flowchart LR
 
 ## Quick Start
 
-### Prerequisites
+### Install a release
+
+1. Download the [archive for your platform](https://github.com/Thunder-Blaze/AIO-RPC/releases/latest) and extract it. Windows and Linux builds target x64. macOS builds target Apple silicon and Intel and are experimental. Native macOS media, foreground detection and tray controls are unavailable.
+2. Copy `config.example.toml` to `config.toml` in the extracted directory. Follow [Discord setup](#discord-setup) to publish or leave the Application ID unset for a local preview.
+3. In that directory, run `.\aio-rpc.exe config.toml` on Windows or `./aio-rpc config.toml` on Linux and macOS. Open the [dashboard](http://127.0.0.1:47621).
+4. For browser activity, download the separate Chrome or Firefox MV3 ZIP and follow [Browser extension](#browser-extension).
+
+### Build prerequisites
 
 - **Rust** (stable, edition 2024) — Windows requires MSVC + Windows SDK; Linux requires a C compiler and linker. SQLite is bundled.
 - **Bun** (and Node.js 20+ for editor/agent hook scripts) — only needed to rebuild `ui`, `extension`, or regenerate types.
@@ -144,6 +127,8 @@ Precedence is `provider.client_id` → `client_ids.<category>` → top-level `cl
 
 ## Browser Extension
 
+For a release build, extract the extension ZIP and use that directory in place of the output folder below. For a source build, run the following command after installing dependencies.
+
 ```sh
 bun run --cwd extension build
 ```
@@ -162,7 +147,7 @@ To pin WebSocket writes to one extension install, set `AIO_RPC_EXTENSION_ORIGIN`
 
 | Media / Source | Catalog Fallback Chain |
 | --- | --- |
-| Games | Detected Steam games get Steam CDN art + **View on Steam** immediately. Otherwise: **Steam Store Search** → **CheapShark** (upgrades to Steam if `steamAppID` exists) → **GOG Catalog** → **iTunes App Store** (512×512 icon, covers cross-platform/gacha games like Arknights) → optional `RAWG_API_KEY` ([RAWG](https://rawg.io/apidocs)) → optional `IGDB_CLIENT_ID` + `IGDB_ACCESS_TOKEN` ([IGDB](https://api-docs.igdb.com/)) → optional `STEAMGRIDDB_API_KEY` ([SteamGridDB](https://www.steamgriddb.com/api/v2)) → **Wikipedia** summary fallback. |
+| Games | Detected Steam games get Steam CDN art + **View on Steam** immediately. Otherwise: **Steam Store Search** → **CheapShark** (upgrades to Steam if `steamAppID` exists) → **GOG Catalog** → **[LizardByte GameDB](https://github.com/LizardByte/GameDB)** (keyless IGDB covers and links) → **iTunes App Store** (512×512 icon, covers cross-platform/gacha games like Arknights) → optional `RAWG_API_KEY` ([RAWG](https://rawg.io/apidocs)) → optional `IGDB_CLIENT_ID` + `IGDB_ACCESS_TOKEN` ([IGDB](https://api-docs.igdb.com/)) → optional `STEAMGRIDDB_API_KEY` ([SteamGridDB](https://www.steamgriddb.com/api/v2)) → **Wikipedia** summary fallback. |
 | Anime | **AniList** → **Kitsu** → **Jikan (MyAnimeList)** — cover art, canonical title, episode count (`Episode 4 of 28`), and catalog button. |
 | TV series | Optional `TMDB_API_KEY` ([TMDB](https://developer.themoviedb.org/reference/search-tv)) → **TVmaze** (upgrades Japanese animation to AniList/Kitsu/MAL) → **Cinemeta Series** (IMDb) → optional `OMDB_API_KEY` (IMDb). |
 | Movies | Optional `TMDB_API_KEY` ([TMDB](https://developer.themoviedb.org/reference/search-tv)) → **Cinemeta** (IMDb) → **iTunes Movies** (Apple TV) → optional `OMDB_API_KEY` (IMDb). |
@@ -171,6 +156,8 @@ To pin WebSocket writes to one extension install, set `AIO_RPC_EXTENSION_ORIGIN`
 Browser SMTC sessions without an artist/album default to **Watching** rather than **Listening**, and episode titles detected via SMTC/MPRIS can also enrich via TVmaze/AniList even when the browser extension is disconnected. Map extra sites under `[domains]` (e.g. `"anime.example.org" = "anime"`). Only YouTube attaches a direct playback button (`Watch on YouTube`); all other categories link to canonical database or store pages rather than the exact streaming site.
 
 ## Games
+
+With online metadata enabled, AIO-RPC checks [GameDB](https://github.com/LizardByte/GameDB) before the App Store. It requests a small title index and then the matching game record. A unique title and matching ID yield an IGDB cover and **View on IGDB** link. Ambiguous results, missing covers and network errors leave the App Store fallback available.
 
 Foreground **Steam** games are matched from local Steam library manifests on Windows and Linux (plus `SteamAppId` on Linux for Steam/Proton) and automatically receive header artwork and a **View on Steam** button.
 
@@ -187,7 +174,7 @@ vim.opt.rtp:append('/absolute/path/AIO-RPC/integrations/nvim')
 require('aio_rpc').setup({ filenames = false })
 ```
 
-- **VS Code / Cursor / Windsurf**: load `integrations/vscode` as a dev extension or copy it into your editor's extensions directory as `aio-rpc-local.aio-rpc-0.1.0`. Toggle `aioRpc.shareFilename` only if wanted.
+- **VS Code / Cursor / Windsurf**: load `integrations/vscode` as a dev extension or copy it into your editor's extensions directory as `aio-rpc-local.aio-rpc-0.0.1`. Toggle `aioRpc.shareFilename` only if wanted.
 - **Zed**: merge [integrations/zed-tasks.json](integrations/zed-tasks.json) into `.zed/tasks.json`, update the script path, and run **AIO-RPC · Share workspace**. Set `AIO_RPC_FILES=1` to share basenames.
 - **Claude Code**: merge [integrations/claude-settings.json](integrations/claude-settings.json) into your Claude settings with updated absolute paths (forward slashes on Windows). Only `cwd`, model, event name, and tool category are forwarded.
 - **Oh My Pi (`omp`)**: load `integrations/omp.ts` with its adjacent `lib.mjs` (e.g. `omp -e /absolute/path/integrations/omp.ts`).

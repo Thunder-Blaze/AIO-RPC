@@ -801,34 +801,86 @@ async fn gog(c: &Client, title: &str) -> Result<Option<Info>> {
     Ok(gog_info(&data, title))
 }
 
-fn igdb_info(data: &Value, title: &str) -> Option<Info> {
-    data.as_array()?.iter().find_map(|m| {
-        if !matches(title, &m["name"]) {
-            return None;
-        }
-        let slug = m["slug"]
-            .as_str()
-            .filter(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            })?;
-        let image = m["cover"]["image_id"]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-            .and_then(|id| {
-                https_str(&format!(
-                    "https://images.igdb.com/igdb/image/upload/t_cover_big/{id}.jpg"
-                ))
-            });
-        Some(Info {
-            image,
-            title: string(&m["name"]),
-            link: https_str(&format!("https://www.igdb.com/games/{slug}")),
-            service: Some("IGDB".into()),
-            ..Default::default()
-        })
+fn igdb_record(m: &Value, title: &str, cover_id: Option<&str>) -> Option<Info> {
+    if !matches(title, &m["name"]) {
+        return None;
+    }
+    let slug = m["slug"].as_str().filter(|s| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })?;
+    let image = cover_id
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .and_then(|id| {
+            https_str(&format!(
+                "https://images.igdb.com/igdb/image/upload/t_cover_big/{id}.jpg"
+            ))
+        });
+    Some(Info {
+        image,
+        title: string(&m["name"]),
+        link: https_str(&format!("https://www.igdb.com/games/{slug}")),
+        service: Some("IGDB".into()),
+        ..Default::default()
     })
+}
+
+fn igdb_info(data: &Value, title: &str) -> Option<Info> {
+    data.as_array()?
+        .iter()
+        .find_map(|m| igdb_record(m, title, m["cover"]["image_id"].as_str()))
+}
+
+// GameDB's original-title index uses the first two characters, including a
+// special one-letter bucket for titles like "A Short Hike".
+fn gamedb_bucket(title: &str) -> String {
+    let mut chars = title.trim().chars();
+    match (chars.next(), chars.next()) {
+        (Some(a), Some(b)) if a.is_alphanumeric() && b.is_alphanumeric() => {
+            format!("{a}{b}").to_lowercase()
+        }
+        (Some(a), Some(' ')) if a.is_alphanumeric() => a.to_lowercase().collect(),
+        _ => "@".into(),
+    }
+}
+
+fn gamedb_id(index: &Value, title: &str) -> Option<u64> {
+    let want = key(title);
+    if want.is_empty() {
+        return None;
+    }
+    let mut hits = index
+        .as_object()?
+        .iter()
+        .filter(|(_, row)| row["name"].as_str().is_some_and(|name| key(name) == want));
+    let id = hits.next()?.0.parse::<u64>().ok()?;
+    (id > 0 && hits.next().is_none()).then_some(id)
+}
+
+fn gamedb_info(record: &Value, title: &str, id: u64) -> Option<Info> {
+    if record["id"].as_u64()? != id {
+        return None;
+    }
+    let cover = record["cover"]["url"]
+        .as_str()?
+        .trim_start_matches("https:")
+        .strip_prefix("//images.igdb.com/igdb/image/upload/t_thumb/")?
+        .strip_suffix(".jpg")?;
+    let info = igdb_record(record, title, Some(cover))?;
+    // Leave the App Store fallback available for incomplete records.
+    (info.image.is_some() && info.link.is_some()).then_some(info)
+}
+
+async fn gamedb(c: &Client, title: &str) -> Result<Option<Info>> {
+    const BASE: &str = "https://app.lizardbyte.dev/GameDB";
+    let bucket = gamedb_bucket(title);
+    let index = response(c.get(format!("{BASE}/buckets/{bucket}.json"))).await?;
+    let Some(id) = gamedb_id(&index, title) else {
+        return Ok(None);
+    };
+    let record = response(c.get(format!("{BASE}/games/{id}.json"))).await?;
+    Ok(gamedb_info(&record, title, id))
 }
 
 async fn igdb(c: &Client, client_id: &str, token: &str, title: &str) -> Result<Option<Info>> {
@@ -923,7 +975,11 @@ async fn game(c: &Client, title: &str, steam_id: Option<u32>) -> Result<Info> {
         }
         return Ok(info);
     }
-    let mut info = steam_game(c, title).await.ok().flatten().unwrap_or_default();
+    let mut info = steam_game(c, title)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     if info.link.is_none()
         && let Ok(Some(cs_match)) = cheapshark(c, title).await
     {
@@ -937,6 +993,11 @@ async fn game(c: &Client, title: &str, steam_id: Option<u32>) -> Result<Info> {
         && let Ok(Some(gog_match)) = gog(c, title).await
     {
         info = gog_match;
+    }
+    if info.link.is_none()
+        && let Ok(Some(db_match)) = gamedb(c, title).await
+    {
+        info = db_match;
     }
     if info.link.is_none()
         && let Ok(Some(app_match)) = itunes_game(c, title).await
@@ -1426,12 +1487,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gamedb_matches_unique_titles_and_rechecks_records() {
+        assert_eq!(gamedb_bucket("Arknights"), "ar");
+        assert_eq!(gamedb_bucket("A Short Hike"), "a");
+        assert_eq!(gamedb_bucket("!Quest"), "@");
+        let mut index = json!({"123395":{"name":"Arknights"}, "2":{"name":"Arknights: Endfield"}});
+        assert_eq!(gamedb_id(&index, "ARKNIGHTS"), Some(123395));
+        assert_eq!(gamedb_id(&index, "Ark"), None);
+        index["3"] = json!({"name":"Arknights™"});
+        assert_eq!(gamedb_id(&index, "Arknights"), None);
+        let mut row = json!({"id":123395,"name":"Arknights","slug":"arknights",
+            "cover":{"url":"//images.igdb.com/igdb/image/upload/t_thumb/co4uni.jpg"}});
+        let info = gamedb_info(&row, "Arknights", 123395).unwrap();
+        assert_eq!(
+            info.image.as_deref(),
+            Some("https://images.igdb.com/igdb/image/upload/t_cover_big/co4uni.jpg")
+        );
+        assert_eq!(
+            info.link.as_deref(),
+            Some("https://www.igdb.com/games/arknights")
+        );
+        assert!(gamedb_info(&row, "Arknights", 2).is_none());
+        assert!(gamedb_info(&row, "Arknights: Endfield", 123395).is_none());
+        row["cover"]["url"] = json!("https://example.com/image.jpg");
+        assert!(gamedb_info(&row, "Arknights", 123395).is_none());
+        row["cover"] = Value::Null;
+        assert!(gamedb_info(&row, "Arknights", 123395).is_none());
+    }
+
     #[tokio::test]
     #[ignore = "contacts public metadata catalogs"]
     async fn live_catalogs() {
         let c = Client::builder()
             .timeout(std::time::Duration::from_secs(10))
-            .user_agent("AIO-RPC/0.1 (desktop presence)")
+            .user_agent(concat!(
+                "AIO-RPC/",
+                env!("CARGO_PKG_VERSION"),
+                " (desktop presence)"
+            ))
             .build()
             .unwrap();
         let results = [
@@ -1445,9 +1539,7 @@ mod tests {
             (&["TVmaze"][..], show(&c, "Severance", None, Some(1)).await),
             (
                 &["Steam"][..],
-                steam_game(&c, "Hades")
-                    .await
-                    .map(Option::unwrap_or_default),
+                steam_game(&c, "Hades").await.map(Option::unwrap_or_default),
             ),
             (
                 &["Kitsu"][..],
@@ -1457,9 +1549,11 @@ mod tests {
             ),
             (
                 &["Steam"][..],
-                cheapshark(&c, "Hades")
-                    .await
-                    .map(Option::unwrap_or_default),
+                cheapshark(&c, "Hades").await.map(Option::unwrap_or_default),
+            ),
+            (
+                &["IGDB"][..],
+                gamedb(&c, "Arknights").await.map(Option::unwrap_or_default),
             ),
             (
                 &["App Store"][..],

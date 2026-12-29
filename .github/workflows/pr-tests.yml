@@ -1,0 +1,36 @@
+name: Pull request tests
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.event.pull_request.user.login != github.repository_owner && !github.event.pull_request.draft
+    # Configure this environment with Thunder-Blaze as its only required reviewer.
+    environment: pr-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test extension/tests integrations
+      - run: bun run build
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --locked -p aio-rpc
+      - run: bun scripts/smoke.ts

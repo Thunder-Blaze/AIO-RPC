@@ -1,0 +1,10 @@
+%%{init: {"htmlLabels": false, "flowchart": {"curve": "linear"}, "theme": "neutral"}}%%
+flowchart TD
+    Browser["Browser extension"] -->|WebSocket| Hub["Local event hub"]
+    Native["Native providers"] --> Hub
+    Hooks["Editor and agent hooks"] -->|HTTP| Hub
+    Hub --> Engine["Privacy and priority rules"]
+    Engine <-->|Opt-in| Cache["Metadata and SQLite cache"]
+    Engine <-->|Preview and settings| UI["Dashboard and tray"]
+    Engine --> Pool["Discord IPC pool"]
+    Pool --> Client["Discord, Vesktop or arRPC"]

@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "aio-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "aio-metadata"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aio-core",
  "anyhow",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "aio-providers"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aio-core",
  "aio-metadata",
@@ -69,7 +69,7 @@ dependencies = [
 
 [[package]]
 name = "aio-rpc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aio-core",
  "aio-metadata",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "discord-ipc"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aio-core",
  "anyhow",

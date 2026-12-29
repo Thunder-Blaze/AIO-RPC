@@ -107,9 +107,7 @@ impl Info {
         if self.image.is_some() && allow_image {
             e.artwork_url = self.image.clone();
         }
-        if self.title.is_some()
-            && !matches!(e.category, Category::Game | Category::Browser)
-        {
+        if self.title.is_some() && !matches!(e.category, Category::Game | Category::Browser) {
             e.title = self.title.clone();
         }
         if e.album.is_none() {
@@ -224,14 +222,23 @@ impl Metadata {
         let task = tokio::spawn(async move {
             let Ok(client) = reqwest::Client::builder()
                 .timeout(Duration::from_secs(5))
-                .user_agent("AIO-RPC/0.1 (desktop presence)")
+                .user_agent(concat!(
+                    "AIO-RPC/",
+                    env!("CARGO_PKG_VERSION"),
+                    " (desktop presence)"
+                ))
                 .build()
             else {
                 return;
             };
             let mut db = None;
             while let Some(query) = rx.recv().await {
-                let Ok(key) = serde_json::to_string(&("v6", &query)) else {
+                let version = if matches!(query, Query::Game(..)) {
+                    "v7"
+                } else {
+                    "v6"
+                };
+                let Ok(key) = serde_json::to_string(&(version, &query)) else {
                     continue;
                 };
                 let file = path.clone();

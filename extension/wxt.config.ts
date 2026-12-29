@@ -2,7 +2,7 @@ import { defineConfig } from "wxt";
 export default defineConfig({
   manifest: {
     name: "AIO-RPC",
-    version: "0.1.0",
+    version: "0.0.1",
     description:
       "Share active media and high-level AI status with the local AIO-RPC daemon.",
     permissions: ["tabs", "storage"],
