@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discord cards now show Games, Songs, YouTube, Anime or Video above the actual title. Browser, editor and AI cards also use descriptive names. Explicit provider names still take precedence, and the dashboard previews the new wording.
+
 ## v0.0.1 — 2026-12-30
 
 The first public release of AIO-RPC brings games, music, video, editors and AI tools together in Discord Rich Presence. Choose one activity by priority or publish several with separate Discord Application IDs. Preview cards locally before sharing anything with Discord.

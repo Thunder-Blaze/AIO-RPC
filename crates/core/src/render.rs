@@ -43,6 +43,31 @@ fn clip(s: &str) -> String {
     s.chars().take(128).collect()
 }
 
+fn is_youtube(e: &ActivityEvent) -> bool {
+    // Native media keeps its SMTC/MPRIS provider after YouTube enrichment.
+    e.provider == "youtube"
+        || matches!(e.site.as_deref(), Some("youtube.com" | "www.youtube.com"))
+        || e.url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("https://www.youtube.com/watch?v="))
+}
+
+// Discord supplies the verb. Keep this line separate from the title in details.
+fn default_name(e: &ActivityEvent, kind: ActivityType) -> &'static str {
+    match e.category {
+        Category::Game => "Games",
+        Category::Music => "Songs",
+        Category::Anime => "Anime",
+        Category::Browser if kind == ActivityType::Listening => "Songs",
+        Category::Video | Category::Browser if is_youtube(e) => "YouTube",
+        Category::Video => "Video",
+        Category::Browser if kind == ActivityType::Watching => "Video",
+        Category::Browser => "Browser",
+        Category::Editor => "Code Editor",
+        Category::AiAgent => "AI Assistant",
+    }
+}
+
 pub(crate) fn render(cfg: &PresenceConfig, e: &ActivityEvent, times: Option<Timestamps>) -> Card {
     let p = cfg.provider(&e.provider);
     let kind = p
@@ -102,13 +127,11 @@ pub(crate) fn render(cfg: &PresenceConfig, e: &ActivityEvent, times: Option<Time
         };
     }
     let mut activity = json!({
+        "name": p.name.as_deref().unwrap_or_else(|| default_name(e, kind)),
         "type": kind as u8, "status_display_type": p.status_display_type, "details": clip(&details),
     });
     if !state.is_empty() {
         activity["state"] = json!(clip(&state));
-    }
-    if let Some(name) = p.name {
-        activity["name"] = json!(name);
     }
     if let Some(t) = times {
         activity["timestamps"] = json!(t);

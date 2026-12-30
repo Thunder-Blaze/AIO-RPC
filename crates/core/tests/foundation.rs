@@ -11,6 +11,58 @@ fn event(id: &str, category: &str, extra: Value) -> Event {
 }
 
 #[test]
+fn card_names_are_separate_from_titles_and_respect_overrides() {
+    let cfg = PresenceConfig::parse("[providers.custom]\nname = 'My Games'").unwrap();
+    let now = Instant::now();
+    for (provider, category, extra, kind, name) in [
+        ("game", "game", json!({}), 0, "Games"),
+        ("custom", "game", json!({}), 0, "My Games"),
+        ("youtube", "video", json!({}), 3, "YouTube"),
+        ("youtube", "music", json!({}), 2, "Songs"),
+        ("spotify", "music", json!({}), 2, "Songs"),
+        ("mpv", "anime", json!({}), 3, "Anime"),
+        (
+            "web",
+            "video",
+            json!({"site":"private.example"}),
+            3,
+            "Video",
+        ),
+        (
+            "mpris",
+            "browser",
+            json!({"activity_type":"listening"}),
+            2,
+            "Songs",
+        ),
+        (
+            "smtc",
+            "browser",
+            json!({"activity_type":"watching"}),
+            3,
+            "Video",
+        ),
+        (
+            "smtc",
+            "browser",
+            json!({"activity_type":"watching",
+            "url":"https://www.youtube.com/watch?v=6shUJ7vk104"}),
+            3,
+            "YouTube",
+        ),
+    ] {
+        let mut engine = Engine::default();
+        engine
+            .ingest(&cfg, event(provider, category, extra), now, 1000)
+            .unwrap();
+        let card = engine.snapshot(&cfg, now).0.remove(0);
+        assert_eq!(card.activity["name"], name, "{provider} / {category}");
+        assert_eq!(card.activity["type"], kind);
+        assert_eq!(card.activity["details"], "Example");
+    }
+}
+
+#[test]
 fn priority_pause_stop_and_ttl_fallback() {
     let cfg = PresenceConfig::default();
     let now = Instant::now();

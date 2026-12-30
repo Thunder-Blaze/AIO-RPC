@@ -289,11 +289,11 @@
               {(
                 {
                   0: "Playing",
-                  2: "Listening",
+                  2: "Listening to",
                   3: "Watching",
-                  5: "Competing",
+                  5: "Competing in",
                 } as Record<number, string>
-              )[a.type]} · {a.name || labels[card.category]}
+              )[a.type]} {a.name || labels[card.category]}
             </small>
             <div class="row track">
               <div class={["cover", {poster: !!a.assets?.large_url && (card.category === "anime" || card.category === "video")}]}>

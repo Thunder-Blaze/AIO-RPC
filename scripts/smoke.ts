@@ -103,6 +103,7 @@ try {
   );
   assert.equal(JSON.parse((await reply)[0].data).accepted, true);
   await until(() => doc.body.textContent.includes("Test video"));
+  assert.equal(doc.querySelector("article small")?.textContent.trim(), "Watching YouTube");
   const agent = await fetch("/v1/events/agent",{
     method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({source_id:"agent",provider:"claude",category:"ai_agent",phase:"editing",app:"Mock agent"})

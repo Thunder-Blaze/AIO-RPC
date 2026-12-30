@@ -16,7 +16,7 @@ Local, cross-platform Discord Rich Presence daemon for Windows and Linux. It agg
 
 ![AIO-RPC Dashboard Overview](docs/screenshots/dashboard.jpg)
 
-| YouTube | Music | Arknights |
+| YouTube | Music | Games |
 | :---: | :---: | :---: |
 | ![Discord Rich Presence watching YouTube](docs/screenshots/discord-youtube.png) | ![Discord Rich Presence listening to music](docs/screenshots/discord-music.png) | ![Discord showing Arknights with game artwork and elapsed time](docs/screenshots/discord-arknights.png) |
 
@@ -95,6 +95,10 @@ bun run --cwd extension build
 The daemon binds to `127.0.0.1:47621`. Open [http://127.0.0.1:47621](http://127.0.0.1:47621) or click the tray icon. Without a `client_id`, the daemon runs in local preview mode. Set `AIO_RPC_HEADLESS=1` to disable the tray icon. Shut down cleanly via `Ctrl+C`, `SIGTERM` (Linux), or **Quit AIO-RPC** in the tray menu — Discord presence is cleared on exit.
 
 ## Discord Setup
+
+The card header uses the activity name, such as **Playing Games**, **Watching YouTube**, **Watching Anime**, **Watching Video** or **Listening to Songs**. The next line shows the game, video, series or track title. Discord controls the wording and layout. The screenshots above show the original v0.0.1 headers.
+
+Set `name` under a provider such as `[providers.game]` to override its header. Use just the name, without the verb. The separate `status_display_type` option controls the member list.
 
 1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications) and copy its numeric **Application ID**. Keep secrets and tokens out of `config.toml`.
 2. Add `client_id` at the top level of `config.toml` (before any `[table]` header):
